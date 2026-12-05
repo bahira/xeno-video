@@ -7,6 +7,11 @@
  *   u32 taille   taille du payload
  *   payload      blob Mode 3 (I/P) ou w*h*3 octets bruts (raw)
  *
+ * Type 4 (produit par player.py, pas par xv_encode_frame) : trame P "plane"
+ *   u8  type = 4 | u32 c | c octets = plan MED compressé par xv_compress_plane
+ * player.py la décode avec xv_decompress_plane puis out = (plan - 128) + prev
+ * (modulo 256). xv_decode_frame ne gère volontairement que les types 0-3.
+ *
  * API (DLL) :
  *   int xv_encode_frame(rgb, w, h, prev, out, cap)   -> taille écrite, -1 si erreur
  *   int xv_decode_frame(in, len, w, h, prev, rgb)    -> 0 ok, -1 erreur
