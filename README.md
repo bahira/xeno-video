@@ -57,17 +57,22 @@ this repo; it lives in the xeno repo's `tests/`):
 gcc -O3 -mavx2 -mbmi2 -mfma -shared xeno_video.c -I ../xeno/tests -o xeno_video.dll -lm
 ```
 
-Encoding `data/screen.mp4` with the current codec (90 frames, 640x480,
-`player.py --video ../data/screen.mp4 --frames 90 --no-window`) is bit-exact on
-every frame, at **9.17% of raw** and 22 fps here -- not the 3.60% / 45 fps of the
-README (that figure is for the original screen capture, not this mp4).
+Encoding `data/screen.mp4` with the current codec (90 frames, 640x480) is
+bit-exact on every frame at **9.17% of raw** (~14-22 fps here) -- not the 3.60%
+of the README, which is the original screen capture (its source is not in this
+repo).
 
-The committed demo pair is **inconsistent**: `data/screen.xv` is 2,986,871 B =
-3.60% of the 90 raw frames (so it matches the README ratio), but
-`verify_demo.py data/screen.xv data/screen.mp4` reports **90/90 frames
-different**. The stream decodes fine; its source is simply not the committed
-mp4. Also, the stream uses frame type 4 (87 of 90), while the header comment in
-`xeno_video.c` documents only types 0-3.
+The committed demo pair was inconsistent (`data/screen.xv` decoded 90/90 frames
+different from `data/screen.mp4`), so `data/screen.xv` has been **regenerated**
+from the committed mp4. It now verifies:
+
+```
+screen.xv -> 90 trames, 0 differences vs screen.mp4  OK  (7607719 B, types {0: 5, 4: 85})
+```
+
+Frame type 4 (85 of 90 frames) is the newer P-frame variant handled by
+`player.py` (`if t == 4`), not the 0-3 listed in the `xeno_video.c` header
+comment; that comment is stale.
 
 ## License
 
