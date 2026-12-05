@@ -48,6 +48,27 @@ Requires Python 3 + numpy (+ OpenCV for `verify_demo.py`).
 - The player is a reference decoder, not a real-time player.
 - The included sample is small; the full corpus lives in the parent project.
 
+## Verified here (Windows, MinGW gcc 15.2, Python 3.10, cv2 4.12)
+
+The DLL builds once `xeno_full_suite.c` is on the include path (it is **not** in
+this repo; it lives in the xeno repo's `tests/`):
+
+```bash
+gcc -O3 -mavx2 -mbmi2 -mfma -shared xeno_video.c -I ../xeno/tests -o xeno_video.dll -lm
+```
+
+Encoding `data/screen.mp4` with the current codec (90 frames, 640x480,
+`player.py --video ../data/screen.mp4 --frames 90 --no-window`) is bit-exact on
+every frame, at **9.17% of raw** and 22 fps here -- not the 3.60% / 45 fps of the
+README (that figure is for the original screen capture, not this mp4).
+
+The committed demo pair is **inconsistent**: `data/screen.xv` is 2,986,871 B =
+3.60% of the 90 raw frames (so it matches the README ratio), but
+`verify_demo.py data/screen.xv data/screen.mp4` reports **90/90 frames
+different**. The stream decodes fine; its source is simply not the committed
+mp4. Also, the stream uses frame type 4 (87 of 90), while the header comment in
+`xeno_video.c` documents only types 0-3.
+
 ## License
 
 MIT.
