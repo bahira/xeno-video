@@ -215,6 +215,7 @@ def run_live(args):
     print(f"source: {desc}  {w}x{h}  keyint={args.keyint}  "
           f"{'enregistre -> ' + args.record if rec else 'pas d enregistrement'}")
     t0, i, total, snapshot_done = time.time(), 0, 0, False
+    dropped = 0
     while True:
         if cap is not None:
             ok, frame = cap.read()
@@ -228,6 +229,13 @@ def run_live(args):
             frame = synth(i, w, h)
         if frame.shape[1] != w or frame.shape[0] != h:
             frame = np.ascontiguousarray(cv2.resize(frame, (w, h)))
+
+        # temps reel : si on est en retard de plus d'une trame, sauter la source
+        if args.realtime and time.time() > t0 + (i + dropped + 1) / max(args.fps, 1):
+            dropped += 1
+            if args.frames and i + dropped >= args.frames:
+                break
+            continue
 
         send_prev = None if (i % args.keyint == 0) else prev
         t_frame = time.perf_counter()
@@ -264,9 +272,13 @@ def run_live(args):
             cv2.imshow("XENO-VID", canvas)
             if cv2.waitKey(1) & 0xFF in (27, ord('q')):
                 break
-        if (args.video or is_demo) and not args.no_window:
+        if args.realtime:
+            delay = t0 + (i + dropped) / max(args.fps, 1) - time.time()
+            if delay > 0:
+                time.sleep(delay)
+        elif (args.video or is_demo) and not args.no_window:
             time.sleep(max(0.0, 1.0 / max(args.fps, 1) - (time.perf_counter() - t_frame)))
-        if args.frames and i >= args.frames:
+        if args.frames and i + dropped >= args.frames:
             break
 
     if cap:
@@ -278,8 +290,9 @@ def run_live(args):
     if not args.no_window:
         cv2.destroyAllWindows()
     dt = time.time() - t0
+    extra = f", {dropped} trames sautees (temps reel)" if args.realtime else ""
     print(f"\n{i} trames en {dt:.2f} s -> {i/dt:.1f} fps moyenne, {total/1e6:.2f} MB encodés "
-          f"({100.0*total/max(1,(i*w*h*3)):.2f}% du brut)")
+          f"({100.0*total/max(1,(i*w*h*3)):.2f}% du brut){extra}")
 
 
 def run_play(args):
@@ -329,6 +342,8 @@ def main():
     ap.add_argument("--height", type=int, default=480)
     ap.add_argument("--snapshot", help="enregistre une capture PNG de la fenetre")
     ap.add_argument("--loop", action="store_true")
+    ap.add_argument("--realtime", action="store_true",
+                    help="garde le rythme temps reel : saute des trames si en retard")
     ap.add_argument("--no-window", action="store_true")
     args = ap.parse_args()
     (run_play if args.play else run_live)(args)
