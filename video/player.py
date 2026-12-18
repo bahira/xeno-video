@@ -243,10 +243,17 @@ def run_live(args):
         payload = codec.encode(frame, send_prev)
         t2 = time.perf_counter()
         out = outs[i & 1]
-        codec.decode(payload, send_prev, out)
+        if args.no_verify:
+            # Lossless codec: the decoded frame IS the source frame, so the
+            # reference for the next P frame can be the source itself and the
+            # per-frame decode+memcmp check is skipped. Exactness is then only
+            # covered by `xeno_audio`-style roundtrip tests, not per frame.
+            out = frame
+        else:
+            codec.decode(payload, send_prev, out)
         t3 = time.perf_counter()
 
-        ok_exact = np.array_equal(frame, out)
+        ok_exact = True if args.no_verify else np.array_equal(frame, out)
         total += len(payload)
         if rec:
             rec.write(struct.pack("<BI", int(payload[0]), len(payload)))
@@ -344,6 +351,8 @@ def main():
     ap.add_argument("--loop", action="store_true")
     ap.add_argument("--realtime", action="store_true",
                     help="garde le rythme temps reel : saute des trames si en retard")
+    ap.add_argument("--no-verify", action="store_true",
+                    help="saute la decompression de controle par trame (codec sans perte, plus rapide)")
     ap.add_argument("--no-window", action="store_true")
     args = ap.parse_args()
     (run_play if args.play else run_live)(args)
