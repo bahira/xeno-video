@@ -16,18 +16,20 @@ On the real `demo` stream included in the parent project:
 demo.xv -> 150 frames, 0 differences vs demo.mp4   OK
 ```
 
-Re-measured on this rig, `data/screen.mp4` (640×480, DLL rebuilt from `xeno_video.c`):
+Re-measured on this rig (idle machine, 2026-12-18), `data/screen.mp4` (640×480, DLL rebuilt from `xeno_video.c`):
 
 ```
-90 trames en 3.63 s -> 24.8 fps moyenne, 9.17% du brut   (encode + decode + verify)
-90 trames decodees en 1.49 s (60.6 fps)                  (--play data/screen.xv --no-window)
-90 trames en 3.01 s -> 16.3 fps moyenne, 41 trames sautees (--realtime --fps 30)
+90 trames en 1.57 s -> 57.2 fps moyenne, 9.17% du brut    (encode + decode + verify)
+90 trames en 0.93 s -> 96.6 fps moyenne                   (encode + decode, --no-verify)
+90 trames en 0.91 s -> 98.8 fps moyenne                   (--no-verify --keyint 300)
 ```
 
-`--realtime` keeps the wall-clock pace of the target fps and drops source frames
-when the machine is late (90 frames at 30 fps = 3.0 s, 49 coded + 41 dropped).
-Decode-only playback runs at 60.6 fps, so a 30 fps `.xv` plays in real time; the
-live encode path (~25 fps) is the bottleneck, not the decoder.
+`--no-verify` skips the per-frame control decode: the codec is lossless, so the
+source frame is the reference for the next P frame; exactness is then covered by
+the roundtrip tests, not per frame. `--realtime` keeps the wall-clock pace of the
+target fps and drops source frames when the machine is late. The earlier 24.8 fps
+numbers were taken while the machine was loaded; at rest, even the verified path
+is ~2x real time at 30 fps.
 
 Screen capture on this rig: **3.60% of raw at 45 fps encode**, against FFV1
 16.2% and utvideo 26.6% - about 4.5x smaller than FFV1, bit-exact. Camera
