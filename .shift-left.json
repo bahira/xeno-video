@@ -1,0 +1,16 @@
+{
+  "allow_binaries": [
+    "data/screen.xv"
+  ],
+  "c_syntax_checks": [
+    {
+      "file": "video/test_lazarus.c",
+      "flags": [
+        "-std=c99",
+        "-Wall",
+        "-Wextra",
+        "-Werror"
+      ]
+    }
+  ]
+}
