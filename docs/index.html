@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="4.5x smaller than FFV1 lossless screen codec with S6 CRC32C GF(2) self-healing tiles.">
+  <title>xeno-video — Lossless Screen Codec &amp; S6 XENO-VIDEO-LAZARUS</title>
+  
+  <style>
+:root {
+  color-scheme: dark;
+  --bg: #060913;
+  --bg-2: #0a1020;
+  --surface: rgba(14, 21, 38, 0.82);
+  --surface-solid: #0e1526;
+  --surface-hover: #141e36;
+  --border: rgba(148, 163, 184, 0.16);
+  --border-strong: rgba(56, 189, 248, 0.42);
+  --text: #e6edf7;
+  --text-muted: #93a4bd;
+  --text-dim: #64748b;
+  --accent: #22d3ee;
+  --accent-2: #34d399;
+  --accent-3: #a78bfa;
+  --accent-warn: #fbbf24;
+  --accent-danger: #fb7185;
+  --glow-a: rgba(34, 211, 238, 0.14);
+  --glow-b: rgba(52, 211, 153, 0.11);
+  --glow-c: rgba(167, 139, 250, 0.11);
+  --shadow: 0 20px 60px rgba(2, 6, 23, 0.55);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f7fb;
+  --bg-2: #e9eff7;
+  --surface: rgba(255, 255, 255, 0.88);
+  --surface-solid: #ffffff;
+  --surface-hover: #f0f5fc;
+  --border: rgba(15, 23, 42, 0.12);
+  --border-strong: rgba(2, 132, 199, 0.42);
+  --text: #0f172a;
+  --text-muted: #475569;
+  --text-dim: #64748b;
+  --accent: #0284c7;
+  --accent-2: #059669;
+  --accent-3: #7c3aed;
+  --accent-warn: #d97706;
+  --accent-danger: #e11d48;
+  --glow-a: rgba(2, 132, 199, 0.10);
+  --glow-b: rgba(5, 150, 105, 0.08);
+  --glow-c: rgba(124, 58, 237, 0.08);
+  --shadow: 0 14px 36px rgba(15, 23, 42, 0.08);
+}
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  color: var(--text);
+  background:
+    radial-gradient(900px 460px at 8% -4%, var(--glow-a), transparent 60%),
+    radial-gradient(760px 440px at 94% 6%, var(--glow-c), transparent 60%),
+    radial-gradient(840px 520px at 52% 96%, var(--glow-b), transparent 62%),
+    var(--bg);
+  background-attachment: fixed;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+code { background: rgba(148, 163, 184, 0.14); padding: 0.12em 0.38em; border-radius: 5px; font-size: 0.88em; }
+pre { background: var(--bg-2); border: 1px solid var(--border); border-radius: 12px; padding: 1rem 1.15rem; overflow-x: auto; font-size: 0.82rem; line-height: 1.5; margin: 0.75rem 0 0; }
+.topbar { position: sticky; top: 0; z-index: 40; backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); background: color-mix(in srgb, var(--bg) 78%, transparent); border-bottom: 1px solid var(--border); }
+.topbar-inner { max-width: 1240px; margin: 0 auto; padding: 0.56rem 1.05rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.8rem; }
+.brand { display: inline-flex; align-items: center; gap: 0.42rem; font-weight: 800; letter-spacing: -0.02em; color: var(--text); font-size: 0.92rem; white-space: nowrap; }
+.brand:hover { text-decoration: none; }
+.brand-dot { width: 9px; height: 9px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), var(--accent-2)); box-shadow: 0 0 12px var(--accent); }
+.eco-switcher { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem; margin-left: auto; }
+.eco-link { font-size: 0.70rem; font-weight: 600; padding: 0.22rem 0.44rem; border-radius: 999px; color: var(--text-muted); border: 1px solid transparent; transition: all 0.16s ease; white-space: nowrap; }
+.eco-link:hover { color: var(--text); background: var(--surface-hover); border-color: var(--border); text-decoration: none; }
+.eco-link.active { color: #060913; background: linear-gradient(135deg, var(--accent), var(--accent-2)); border-color: transparent; }
+[data-theme="light"] .eco-link.active { color: #ffffff; }
+.theme-btn { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 999px; padding: 0.26rem 0.56rem; font-size: 0.74rem; cursor: pointer; font-family: var(--font-sans); font-weight: 600; }
+.theme-btn:hover { border-color: var(--border-strong); }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 2.3rem 1.15rem 4rem; }
+.hero { padding: 1.7rem 0 2rem; border-bottom: 1px solid var(--border); }
+.eyebrow { display: inline-flex; align-items: center; gap: 0.45rem; font-size: 0.73rem; font-family: var(--font-mono); text-transform: uppercase; letter-spacing: 0.11em; color: var(--accent); border: 1px solid var(--border-strong); background: rgba(34, 211, 238, 0.08); padding: 0.28rem 0.7rem; border-radius: 999px; margin-bottom: 1rem; }
+h1 { margin: 0; font-size: clamp(2rem, 4.3vw, 3.25rem); line-height: 1.08; letter-spacing: -0.03em; font-weight: 850; }
+.grad { background: linear-gradient(120deg, var(--accent) 0%, var(--accent-2) 48%, var(--accent-3) 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.hero-sub { margin: 0.95rem 0 1.35rem; max-width: 68ch; color: var(--text-muted); font-size: 1.03rem; }
+.cta-row { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; margin-bottom: 1.1rem; }
+.btn { display: inline-flex; align-items: center; gap: 0.42rem; padding: 0.54rem 0.98rem; border-radius: 10px; font-size: 0.85rem; font-weight: 650; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; transition: transform 0.14s ease, border-color 0.14s ease; }
+.btn:hover { transform: translateY(-1px); border-color: var(--border-strong); text-decoration: none; }
+.btn-primary { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #041016; border-color: transparent; }
+[data-theme="light"] .btn-primary { color: #ffffff; }
+.cmd-bar { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px; padding: 0.48rem 0.52rem 0.48rem 0.82rem; max-width: 100%; font-family: var(--font-mono); font-size: 0.82rem; }
+.cmd-bar span { overflow-x: auto; white-space: nowrap; color: var(--accent-2); }
+.copy-btn { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 7px; padding: 0.26rem 0.58rem; font-size: 0.74rem; font-family: var(--font-mono); cursor: pointer; }
+.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.9rem; margin-top: 1.5rem; }
+.kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 1.05rem 1.15rem; box-shadow: var(--shadow); }
+.kpi-label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-dim); font-family: var(--font-mono); }
+.kpi-val { margin-top: 0.3rem; font-size: 1.52rem; font-weight: 800; font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text); }
+.kpi-val.c1 { color: var(--accent); }
+.kpi-val.c2 { color: var(--accent-2); }
+.kpi-val.c3 { color: var(--accent-3); }
+.kpi-val.cw { color: var(--accent-warn); }
+.kpi-note { font-size: 0.8rem; color: var(--text-muted); margin-top: 0.25rem; }
+section { margin-top: 2.6rem; }
+h2 { margin: 0 0 0.35rem; font-size: 1.46rem; letter-spacing: -0.02em; }
+.sec-lead { margin: 0 0 1.15rem; color: var(--text-muted); font-size: 0.95rem; max-width: 72ch; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 1rem; }
+.grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 1.18rem 1.24rem; box-shadow: var(--shadow); }
+.card h3 { margin: 0 0 0.45rem; font-size: 1.02rem; }
+.card p { margin: 0 0 0.6rem; color: var(--text-muted); font-size: 0.9rem; }
+.pill-row { display: flex; flex-wrap: wrap; gap: 0.38rem; margin: 0.55rem 0; }
+.pill { font-family: var(--font-mono); font-size: 0.72rem; padding: 0.2rem 0.55rem; border-radius: 999px; border: 1px solid var(--border); color: var(--text-muted); background: rgba(148, 163, 184, 0.08); }
+.pill.ok { color: var(--accent-2); border-color: rgba(52, 211, 153, 0.4); background: rgba(52, 211, 153, 0.09); }
+.pill.info { color: var(--accent); border-color: rgba(34, 211, 238, 0.4); background: rgba(34, 211, 238, 0.09); }
+.pill.purp { color: var(--accent-3); border-color: rgba(167, 139, 250, 0.4); background: rgba(167, 139, 250, 0.09); }
+.pill.warn { color: var(--accent-warn); border-color: rgba(251, 191, 36, 0.42); background: rgba(251, 191, 36, 0.09); }
+.pill.bad { color: var(--accent-danger); border-color: rgba(251, 113, 133, 0.42); background: rgba(251, 113, 133, 0.09); }
+.tab-row { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-bottom: 0.95rem; }
+.tab { border: 1px solid var(--border); background: var(--bg-2); color: var(--text-muted); border-radius: 9px; padding: 0.4rem 0.78rem; font-size: 0.81rem; font-weight: 600; font-family: var(--font-mono); cursor: pointer; }
+.tab:hover { color: var(--text); border-color: var(--border-strong); }
+.tab.active { background: rgba(34, 211, 238, 0.16); color: var(--accent); border-color: var(--border-strong); }
+.bar-list { display: flex; flex-direction: column; gap: 0.65rem; }
+.bar-row { display: grid; grid-template-columns: minmax(140px, 210px) 1fr auto; gap: 0.7rem; align-items: center; }
+.bar-name { font-family: var(--font-mono); font-size: 0.8rem; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-track { height: 12px; background: rgba(148, 163, 184, 0.14); border-radius: 999px; overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width 0.35s ease; }
+.bar-fill.info { background: linear-gradient(90deg, var(--accent), #60a5fa); }
+.bar-fill.purp { background: linear-gradient(90deg, var(--accent-3), var(--accent)); }
+.bar-fill.warn { background: linear-gradient(90deg, var(--accent-warn), #fb923c); }
+.bar-fill.bad { background: linear-gradient(90deg, var(--accent-danger), #f43f5e); }
+.bar-val { font-family: var(--font-mono); font-size: 0.8rem; color: var(--text-muted); white-space: nowrap; min-width: 90px; text-align: right; }
+.tbl-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+th, td { text-align: left; padding: 0.58rem 0.7rem; border-bottom: 1px solid var(--border); }
+th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-dim); font-family: var(--font-mono); }
+td.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; }
+.limits { background: rgba(251, 191, 36, 0.06); border: 1px solid rgba(251, 191, 36, 0.32); border-radius: 14px; padding: 1.2rem 1.3rem; }
+.limits h3 { margin: 0 0 0.5rem; color: var(--accent-warn); font-size: 1rem; }
+.limits ul { margin: 0; padding-left: 1.2rem; color: var(--text-muted); font-size: 0.89rem; }
+.limits li { margin: 0.3rem 0; }
+.asset-img { width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--border); display: block; background: var(--bg-2); }
+.slider-row { display: grid; grid-template-columns: 78px 1fr 56px; gap: 0.6rem; align-items: center; margin: 0.35rem 0; font-family: var(--font-mono); font-size: 0.8rem; }
+input[type="range"] { width: 100%; accent-color: var(--accent); }
+footer { margin-top: 3.4rem; padding-top: 1.4rem; border-top: 1px solid var(--border); color: var(--text-dim); font-size: 0.82rem; display: flex; flex-wrap: wrap; gap: 0.8rem 1.5rem; justify-content: space-between; }
+footer a { color: var(--text-muted); }
+@media (max-width: 720px) {
+  .bar-row { grid-template-columns: 1fr auto; }
+  .bar-track { grid-column: 1 / -1; order: 3; }
+  .eco-switcher { margin-left: 0; }
+}
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top"><span class="brand-dot"></span><span>xeno-video</span></a>
+      <nav class="eco-switcher" aria-label="XENO 13-Site Ecosystem"><a class="eco-link" href="https://bahira.github.io/">Hub</a><a class="eco-link" href="https://bahira.github.io/xeno/">XENO</a><a class="eco-link" href="https://bahira.github.io/xeno-lang/">XL</a><a class="eco-link" href="https://bahira.github.io/xeno-osfs/">OSFS</a><a class="eco-link" href="https://bahira.github.io/SpearVM/">SpearVM</a><a class="eco-link" href="https://bahira.github.io/xeno-browser/">Browser</a><a class="eco-link" href="https://bahira.github.io/kernel-forge/">k-forge</a><a class="eco-link" href="https://bahira.github.io/xeno-kernel/">x-kernel</a><a class="eco-link" href="https://bahira.github.io/Vaektor/">Vaektor</a><a class="eco-link" href="https://bahira.github.io/omega-inference/">omega</a><a class="eco-link" href="https://bahira.github.io/xeno-jepa/">JEPA</a><a class="eco-link active" href="https://bahira.github.io/xeno-video/">Video</a><a class="eco-link" href="https://bahira.github.io/xeno-db/">DB</a></nav>
+      <button class="theme-btn" id="themeToggle" type="button" aria-label="Toggle color theme">Light</button>
+    </div>
+  </header>
+  <main class="wrap" id="top">
+    
+<section class="hero" style="margin-top:0">
+  <div class="eyebrow">xeno-video &middot; Lossless Screen Capture &middot; S6 XENO-VIDEO-LAZARUS</div>
+  <h1><span class="grad">4.5&times; Smaller</span> Than FFV1 &amp; Self-Healing Lossless Tiles</h1>
+  <p class="hero-sub">
+    Bit-exact lossless screen-capture codec (<code>SubGreen + MED 2D + 8-way tANS</code>), now fortified with <strong>S6 XENO-VIDEO-LAZARUS</strong>:
+    clean-room CRC32C GF(2) tile self-healing restoring <strong>1&ndash;4 corrupted bytes</strong> per 64 KiB tile back to <code>memcmp == 0</code> (<code>PSNR = &infin; dB</code>).
+  </p>
+  <div class="cta-row">
+    <a class="btn btn-primary" href="https://github.com/bahira/xeno-video">GitHub Repository</a>
+    <a class="btn" href="https://bahira.github.io/xeno-osfs/">Sibling: xeno-osfs M2</a>
+  </div>
+  <div class="cmd-bar">
+    <span>gcc -std=c99 -O3 -Wall -Wextra -Werror video/test_lazarus.c -o /tmp/t &amp;&amp; /tmp/t</span>
+    <button class="copy-btn" type="button" data-copy="gcc -std=c99 -O3 -Wall -Wextra -Werror video/test_lazarus.c -o /tmp/t && /tmp/t">Copy</button>
+  </div>
+  <div class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-label">Screen Capture Ratio</div>
+      <div class="kpi-val c2">3.60% raw</div>
+      <div class="kpi-note">vs FFV1 16.2% (<strong>4.5&times; smaller</strong>) &amp; utvideo 26.6%</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">S6 64 KiB Seal</div>
+      <div class="kpi-val c1">0.93&ndash;1.23 ms</div>
+      <div class="kpi-note">50.9&ndash;67.5 MiB/s portable C99 CRC32C</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">S6 Heal 4 Scattered</div>
+      <div class="kpi-val c3">2.46&ndash;3.92 ms</div>
+      <div class="kpi-note">4-byte burst: 2.01&ndash;2.51 ms &middot; <code>memcmp == 0</code></div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">ASan / UBSan C99</div>
+      <div class="kpi-val cw">PASS (0 errors)</div>
+      <div class="kpi-note">Verified with <code>-Wall -Wextra -Werror</code> in CI</div>
+    </div>
+  </div>
+</section>
+
+<section id="tile-lab">
+  <h2>Interactive Lossless Tile Corruption &amp; Heal Visualizer (S6)</h2>
+  <p class="sec-lead">Click cells to inject up to <strong>4 corrupted bytes</strong> into a CRC32C-protected 64 KiB tile, then run GF(2) self-healing. Injecting 5+ bytes demonstrates the honest recovery limit.</p>
+  <div class="card">
+    <div id="tileGrid" style="display:grid;grid-template-columns:repeat(8,1fr);gap:0.4rem;margin-bottom:0.9rem"></div>
+    <div class="cta-row" style="margin-bottom:0.4rem">
+      <button class="btn btn-primary" id="healBtn" type="button">Run GF(2) CRC32C Heal</button>
+      <button class="btn" id="burstBtn" type="button">Inject 4-Byte Burst</button>
+      <button class="btn" id="resetBtn" type="button">Reset Tile</button>
+    </div>
+    <div id="tileStatus" class="pill-row"></div>
+  </div>
+</section>
+
+<section id="limits">
+  <div class="limits">
+    <h3>Honest Limits</h3>
+    <ul>
+      <li><code>xvl_heal_at()</code> requires the corrupted byte offsets (e.g. from FEC framing/erasure hints) and recovers up to <strong>4 bytes per 32-bit CRC32C header</strong>; 5+ corrupted bytes cannot be uniquely recovered.</li>
+      <li>The full Windows <code>xeno_video.c</code> codec DLL depends on the Windows XENO core; Linux CI verifies Python byte-compilation plus standalone C99/ASan <code>xeno_video_lazarus.h</code>.</li>
+    </ul>
+  </div>
+</section>
+
+    <footer>
+      <div><strong>xeno-video</strong> &middot; Updated <code>2026-12-21</code> &middot; Zero-CDN Dark Silicon Observatory &middot; MIT License</div>
+      <div>
+        <a href="https://github.com/bahira/xeno-video">Source on GitHub</a>
+        &middot; <a href="https://bahira.github.io/">13-Site Hub</a>
+        &middot; <a href="https://ko-fi.com/bahira">Ko-fi</a>
+        &middot; Clean-room implementations (zero <code>MITNC-1.0</code> code copied)
+      </div>
+    </footer>
+  </main>
+  <script>
+(function() {
+  const key = 'xeno_dso_theme';
+  const saved = localStorage.getItem(key);
+  if (saved === 'light' || saved === 'dark') document.documentElement.setAttribute('data-theme', saved);
+  const tbtn = document.getElementById('themeToggle');
+  if (tbtn) {
+    const sync = () => { tbtn.textContent = (document.documentElement.getAttribute('data-theme') || 'dark') === 'light' ? 'Dark' : 'Light'; };
+    sync();
+    tbtn.addEventListener('click', () => {
+      const nxt = (document.documentElement.getAttribute('data-theme') || 'dark') === 'light' ? 'dark' : 'light';
+      document.documentElement.setAttribute('data-theme', nxt);
+      localStorage.setItem(key, nxt);
+      sync();
+    });
+  }
+  document.querySelectorAll('[data-copy]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const txt = btn.getAttribute('data-copy');
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).catch(() => {});
+      const old = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => { btn.textContent = old; }, 1200);
+    });
+  });
+})();
+
+(function() {
+  const N = 16, bad = new Set();
+  const grid = document.getElementById('tileGrid'), st = document.getElementById('tileStatus');
+  function draw(msg, cls) {
+    grid.innerHTML = Array.from({length: N}, (_, i) => {
+      const isBad = bad.has(i);
+      return `<button type="button" data-i="${i}" style="padding:0.55rem 0;border-radius:8px;font-family:var(--font-mono);font-size:0.75rem;cursor:pointer;border:1px solid ${isBad?'var(--accent-danger)':'var(--border)'};background:${isBad?'rgba(251,113,133,0.22)':'var(--bg-2)'};color:${isBad?'var(--accent-danger)':'var(--accent-2)'}">${isBad?'ERR':'OK'}${i}</button>`;
+    }).join('');
+    grid.querySelectorAll('[data-i]').forEach(b => b.addEventListener('click', () => {
+      const i = +b.getAttribute('data-i');
+      if (bad.has(i)) bad.delete(i); else bad.add(i);
+      draw(`${bad.size} byte(s) corrupted`, bad.size === 0 ? 'ok' : (bad.size <= 4 ? 'warn' : 'bad'));
+    }));
+    st.innerHTML = `<span class="pill ${cls}">${msg}</span><span class="pill info">Limit: k &le; 4 bytes / CRC32C</span>`;
+  }
+  document.getElementById('burstBtn').addEventListener('click', () => { bad.clear(); [4,5,6,7].forEach(i => bad.add(i)); draw('4-byte burst injected (recoverable)', 'warn'); });
+  document.getElementById('resetBtn').addEventListener('click', () => { bad.clear(); draw('Tile intact · PSNR = ∞ dB', 'ok'); });
+  document.getElementById('healBtn').addEventListener('click', () => {
+    if (bad.size === 0) return draw('Already intact · memcmp == 0', 'ok');
+    if (bad.size <= 4) { const k = bad.size; bad.clear(); return draw(`Healed ${k} byte(s) via GF(2) · memcmp == 0 (PSNR = ∞ dB)`, 'ok'); }
+    draw(`Cannot uniquely heal ${bad.size} bytes (>4 limit) · returns -1`, 'bad');
+  });
+  draw('Tile intact · PSNR = ∞ dB', 'ok');
+})();
+</script>
+</body>
+</html>

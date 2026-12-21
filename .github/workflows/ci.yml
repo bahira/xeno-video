@@ -9,7 +9,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # The codec DLL is Windows-only (it links the XENO C core through ctypes),
-      # so Linux CI checks what is checkable here: every Python tool parses.
       - name: Byte-compile the player and tooling
         run: python -m py_compile video/*.py
+
+  lazarus-c99:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run S6 XENO-VIDEO-LAZARUS (O3 + ASan/UBSan)
+        run: |
+          gcc -std=c99 -O3 -Wall -Wextra -Werror video/test_lazarus.c -o /tmp/test_lazarus
+          /tmp/test_lazarus
+          gcc -std=c99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer video/test_lazarus.c -o /tmp/test_lazarus_san
+          /tmp/test_lazarus_san
