@@ -102,6 +102,18 @@ Clean-room CRC32C GF(2) tile self-healing header (`video/xeno_video_lazarus.h`, 
 - Honest limit: requires known erased/corrupted byte offsets and caps unique recovery at `k <= 4` bytes per 32-bit CRC32C header.
 - Interactive tile visualizer: **[bahira.github.io/xeno-video](https://bahira.github.io/xeno-video/)**.
 
+## Swarm Visual Context Protocol (`.xsv1` + `XVM v5`/`v3`, `2026-12-22`)
+
+Added zero-NumPy/zero-OpenCV multi-agent visual context tooling:
+- `video/xeno_swarm_visual.py`: thread-safe C99 wrapper over `xeno_video.c` + `xeno_video_lazarus.h`, canonical `XSV1` container (`.xv` adaptive + `XVL1` CRC32C + final RGB24 SHA-256), `XVMSwarmVisualArena` (`XVM v5` bounded hot RAM + pinned keyframes + SHA-256 cold slabs), `materialize_preview()` (keyframe PNG, 2×3 contact sheet PNG, animated GIF), and Playwright/Chrome capture helper.
+- `video/bench_swarm_visual.py`: full 9-codec + Lazarus + `XVM v5`/`v3` benchmark harness on real `1280×720` browser dashboards (`44` frames, `116.02 MiB` raw RGB24):
+  - `XENO .xv (std)`: **`47.76 MiB/s` encode** (`55.21 ms/frame`, `19.50%` raw, `PSNR = inf`) — **`17.1×` faster** than `WebP lossless` (`2.79 MiB/s`, `6.83%` raw) and **`1.85×` faster** than `PNG lvl=6` (`25.86 MiB/s`, `8.85%` raw).
+  - `XSV1 + zlib-6`: **`16.50%` raw** (`6.06×`), `memcmp == 0`; `Anim GIF` (`4.65%` raw) alters `12.66%` of pixels (`41.26 dB`, preview-only).
+  - `XVL1` Lazarus: `xvl_heal_at` healed `30/40` random 4-byte scattered sets bit-exact (honest `-1` on rank-deficient 32×32 GF(2) subsets); blind 1-byte recovery **`4/4` (`100%`)**.
+  - `XVM v5` (`4 MiB` cap): **`2.64 MiB` peak hot RAM (`44.0×` cut)**, `pinned_evictions=0`, `44/44` SHA-256 OK (`32.07 ms` p50 restore).
+  - `XVM v3` (`libxenofs.so` `LD_PRELOAD`, deleted files): `raw_rgb_tape` `141.91 MiB/s` (`VmRSS 2.75 MiB`), `xsv1_bundle` `194.30 MiB/s` (`VmRSS 2.61 MiB`), exact FNV-1a parity.
+- `tests/test_swarm_visual.py`: stdlib `unittest` suite (**`4/4 PASS` in `0.191s`**).
+
 ## XENO 13-Site Ecosystem Observatory
 
 | Repository | Layer | Live GitHub Pages |
