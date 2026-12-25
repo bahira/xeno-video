@@ -57,6 +57,39 @@ python verify_demo.py demo.xv demo.mp4
 
 Requires Python 3 + numpy (+ OpenCV for `verify_demo.py`).
 
+## NVENC hardware H.264 encode (optional side path)
+
+`video/xeno_nvenc.c` + `video/xeno_nvenc.h` wrap `libnvidia-encode.so`
+(NvEncodeAPI) so RGB24 frames can be hardware-encoded to H.264 Annex-B:
+
+- **Lossless path** (`flags=1`): H.264 High 4:4:4 Predictive, QP 0,
+  `qpPrimeYZeroTransformBypassFlag=1`, planar **G / (R−G) / (B−G)** planes
+  (bijective, verified: 0 mismatches). Requires NVENC caps
+  `SUPPORT_LOSSLESS_ENCODE` + `SUPPORT_YUV444_ENCODE`.
+- **Default path** (`flags=0`): H.264 NV12 4:2:0, QP 18 (lossy RGB→YUV).
+
+Measured on GB10 (aarch64, driver 580.178.04, CUDA 13.0.88):
+- 90 frames 640×480 synthetic, lossless: **90/90 OK**, `1,821,159 B`, **~820 fps**
+  (`1.22 ms/frame`), same for 30-frame changing-content test (`821 fps`).
+- Real `data/screen.xv` frames re-encoded through NVENC lossless: **90/90 OK**,
+  `8,425,838 B` total H.264.
+- Smoke test: `tests/test_nvenc_smoke.c` → `NVENC SMOKE: PASS`
+  (frame0 `811,942 B`, P-frame `12 B`, NV12 `132 B`).
+
+Build (aarch64 GB10):
+```bash
+gcc -O2 -fPIC -shared -Wall -Wextra -Werror video/xeno_nvenc.c \
+    -o video/libxeno_nvenc.so -I/usr/local/cuda/include -ldl -lcuda
+```
+
+Honest limits: the header `video/ffnvcodec_nvEncodeAPI.h` is
+FFmpeg/nv-codec-headers **n12.0.16.0** (NVENCAPI 12.0); the GB10 driver reports
+API 12.0 and rejects the SDK 13.1 `apiVersion` with `NV_ENC_ERR_INVALID_VERSION`
+(15). Encoder init fails with `NV_ENC_ERR_INVALID_PARAM` (8) for sizes below
+160×120 in lossless 4:4:4 mode (640×480, 320×240, 256×256, 192×144, 160×120 OK).
+No H.264 decoder ships in this repo: the smoke test checks Annex-B framing
+(`00 00 00 01`) and sizes, not a decoded pixel comparison.
+
 ## Honest limits
 
 - Screen content is the target. On camera footage the ratio is much worse.
