@@ -1,0 +1,48 @@
+name: bench
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run XV-v2 + S6 Lazarus tests & CI benchmark
+        run: |
+          gcc -std=gnu99 -O3 -mavx2 -mbmi2 -mfma -Wall -Wextra -Werror -Wno-unused-function -Wno-array-bounds -I video video/test_xv_v2.c -lm -o /tmp/test_xv_v2
+          /tmp/test_xv_v2
+          gcc -std=c99 -O3 -Wall -Wextra -Werror -I video video/test_lazarus.c -lm -o /tmp/test_lazarus
+          /tmp/test_lazarus
+          gcc -std=gnu99 -O3 -mavx2 -mbmi2 -mfma -Wall -Wextra -Werror -Wno-unused-function -Wno-array-bounds -I video video/bench_ci.c -lm -o /tmp/xeno_video_bench
+          /tmp/xeno_video_bench > xeno-video-bench.json
+          cat xeno-video-bench.json
+          gcc -std=gnu99 -O1 -g -mavx2 -mbmi2 -mfma -Wall -Wextra -Wno-unused-function -Wno-array-bounds -fsanitize=address -fno-omit-frame-pointer -I video video/bench_ci.c -lm -o /tmp/xeno_video_bench_san
+          /tmp/xeno_video_bench_san > /dev/null
+      - name: Publish summary
+        run: |
+          python3 - <<'PY'
+          import json, os
+          d = json.loads(open("xeno-video-bench.json").read())
+          md = [
+              "### `xeno-video` CI Benchmark (XV-v2 × S6 `XENO-VIDEO-LAZARUS`)",
+              "",
+              "| Metric | Value |",
+              "| :--- | ---: |",
+              f"| 20× `640×480` RGB exact roundtrip | mismatches=`{d['mismatches']}`, ratio=`{d['ratio_pct']:.2f}%` |",
+              f"| Encode / Decode / Roundtrip FPS | `{d['enc_mib_s']:.2f}` / `{d['dec_mib_s']:.2f} MiB/s` / `{d['roundtrip_fps']:.2f} fps` |",
+              f"| S6 CRC32C throughput | `{d['lazarus_crc_mib_s']:.2f} MiB/s` |",
+              f"| S6 4B burst heal / 5B reject | `{d['lazarus_heal4_ms']:.3f} ms` (`ok={d['lazarus_heal4_ok']}`, `neg5={d['lazarus_neg5_ok']}`) |",
+          ]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("\n".join(md) + "\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xeno-video-bench
+          path: xeno-video-bench.json
