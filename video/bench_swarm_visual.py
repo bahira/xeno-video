@@ -422,6 +422,48 @@ def benchmark_workload(
         _agg_diff(native, frames, z_dec_frames, w, h),
     ))
 
+    # 9c. XENO-Video .xv v2 (Mode 3 + pure-C99 SubGreen/MED/LZ77 types 5/6)
+    t0 = time.perf_counter()
+    prev = None
+    xv2_payloads = []
+    v2_types: Dict[str, int] = {}
+    for idx, f in enumerate(frames):
+        ref = None if idx % 30 == 0 else prev
+        p = native.encode_frame(f, w, h, ref, adaptive_plane=False, v2=True)
+        tn = FRAME_TYPE_NAMES.get(p[0], str(p[0]))
+        v2_types[tn] = v2_types.get(tn, 0) + 1
+        xv2_payloads.append(p)
+        prev = f
+    v2_enc_ms = (time.perf_counter() - t0) * 1000.0
+    t0 = time.perf_counter()
+    dec2 = []
+    prev = None
+    for p in xv2_payloads:
+        ref = prev if p[0] in (1, 3, 4, 6) else None
+        o = native.decode_frame(p, w, h, ref)
+        dec2.append(o)
+        prev = o
+    v2_dec_ms = (time.perf_counter() - t0) * 1000.0
+    rows.append(_row_metrics(
+        "XENO .xv v2 (LZ+tANS)",
+        sum(len(p) for p in xv2_payloads),
+        raw_bytes, n_frames, v2_enc_ms, v2_dec_ms,
+        _agg_diff(native, frames, dec2, w, h),
+        {"type_counts": v2_types},
+    ))
+
+    # 9d. XSV1 v2 (.xv2 + XVL1 CRC32C Lazarus)
+    xsv2_blob, xsv2_meta = pack_xsv1(frames, w, h, keyint=30, adaptive_plane=False, codec_mode="v2", native=native)
+    xsv2_dec, xsv2_dec_meta = unpack_xsv1(xsv2_blob, native=native)
+    rows.append(_row_metrics(
+        "XSV1 v2 (.xv2 + XVL1)",
+        len(xsv2_blob),
+        raw_bytes, n_frames,
+        xsv2_meta["encode_ms"], xsv2_dec_meta["decode_ms"],
+        _agg_diff(native, frames, xsv2_dec, w, h),
+        {"type_counts": xsv2_meta["type_counts"]},
+    ))
+
     # Lazarus GF(2) self-healing benchmark on frame 0 payload of this workload
     f0_hdr = XVL_HDR.unpack_from(xsv1_blob, XSV1_HDR.size)
     f0_start = XSV1_HDR.size + XVL_HDR.size

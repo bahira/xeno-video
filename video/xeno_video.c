@@ -1,28 +1,40 @@
 /*
  * XENO-VID — codec vidéo SANS PERTE (RGB24), intra + prédiction temporelle.
  * Réutilise le pipeline Mode 3 de XENO-2765-C : SubGreen + MED 2D + tANS 8 voies.
+ * v2 ajoute un contexte réentrant (xv_ctx) et les trames LZ77 rapide (types 5/6)
+ * sans dépendance externe pour les captures d'écran UI/texte répétitives.
  *
  * Format de trame (little-endian) :
- *   u8  type     0=I (intra), 1=P (delta vs trame précédente), 2=raw, 3=skip
+ *   u8  type     0=I (Mode 3), 1=P (Mode 3 delta), 2=raw, 3=skip,
+ *                5=I-LZ (SubGreen+MED+LZ77), 6=P-LZ (delta+SubGreen+MED+LZ77)
  *   u32 taille   taille du payload
- *   payload      blob Mode 3 (I/P) ou w*h*3 octets bruts (raw)
+ *   payload      blob Mode 3 (I/P), w*h*3 octets bruts (raw), ou
+ *                [u32 w][u32 h][u32 lz_len][lz_bytes] (I-LZ/P-LZ)
  *
  * Type 4 (produit par player.py, pas par xv_encode_frame) : trame P "plane"
  *   u8  type = 4 | u32 c | c octets = plan MED compressé par xv_compress_plane
- * player.py la décode avec xv_decompress_plane puis out = (plan - 128) + prev
- * (modulo 256). xv_decode_frame ne gère volontairement que les types 0-3.
  *
- * API (DLL) :
+ * API v1 (DLL, rétrocompatible) :
  *   int xv_encode_frame(rgb, w, h, prev, out, cap)   -> taille écrite, -1 si erreur
  *   int xv_decode_frame(in, len, w, h, prev, rgb)    -> 0 ok, -1 erreur
+ *   int xv_max_frame(w, h)
+ *   int xv_compress_plane(plane, w, h, out, cap)
+ *   int xv_decompress_plane(in, len, w, h, plane)
  *
- * Contrainte : cap >= w*h*3*2 + 4096. prev==NULL => trame I.
- * Le décodeur recopie le payload dans un tampon +16 octets : le décodeur tANS
- * lit jusqu'à 7 octets au-delà du flux (lecture 64 bits non alignée).
+ * API v2 (réentrante, zéro état global partagé) :
+ *   xv_ctx *xv_ctx_create(void)
+ *   void    xv_ctx_destroy(xv_ctx *ctx)
+ *   int     xv_encode_frame_ctx(ctx, rgb, w, h, prev, out, cap)
+ *   int     xv_encode_frame_v2_ctx(ctx, rgb, w, h, prev, out, cap)
+ *   int     xv_decode_frame_ctx(ctx, in, len, w, h, prev, rgb)
  */
 #define main xeno_self_main
 #include "xeno_full_suite.c"
 #undef main
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
 #ifdef _WIN32
 #define XV_EXPORT __declspec(dllexport)
@@ -30,88 +42,398 @@
 #define XV_EXPORT
 #endif
 
-static uint8_t *g_delta, *g_work, *g_pad;
-static size_t g_delta_cap, g_work_cap, g_pad_cap;
+#define XV_LZ_HASH_BITS 14
+#define XV_LZ_HASH_SIZE (1u << XV_LZ_HASH_BITS)
+#define XV_LZ_MIN_MATCH 4u
+#define XV_LZ_MAX_DIST  65535u
 
-static int xv_grow(uint8_t **p, size_t *cap, size_t need){
-    if(*cap >= need) return 1;
-    uint8_t *q = realloc(*p, need);
-    if(!q) return 0;
-    *p = q; *cap = need; return 1;
+typedef struct xv_ctx {
+    uint8_t *delta;
+    size_t   delta_cap;
+    uint8_t *res;
+    size_t   res_cap;
+    uint8_t *work;
+    size_t   work_cap;
+    uint8_t *pad;
+    size_t   pad_cap;
+    uint8_t *alt;
+    size_t   alt_cap;
+    int32_t  ht[XV_LZ_HASH_SIZE];
+} xv_ctx;
+
+static xv_ctx g_default_ctx;
+
+static int xv_grow(uint8_t **p, size_t *cap, size_t need) {
+    if (*cap >= need) return 1;
+    uint8_t *q = (uint8_t *)realloc(*p, need);
+    if (!q) return 0;
+    *p = q;
+    *cap = need;
+    return 1;
 }
 
-static inline void put32(uint8_t *p, uint32_t v){ memcpy(p,&v,4); }
-static inline uint32_t get32(const uint8_t *p){ uint32_t v; memcpy(&v,p,4); return v; }
+static inline void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+static inline uint32_t get32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static inline void put16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
+static inline uint16_t get16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
 
-XV_EXPORT int xv_encode_frame(const uint8_t *rgb, int w, int h,
-                              const uint8_t *prev, uint8_t *out, int cap){
-    if(w<=0 || h<=0 || !rgb || !out) return -1;
-    size_t npix=(size_t)w*h, raw=npix*3, pad_n=(npix+7)&~7ULL;
-    if((size_t)cap < 5 + raw + 64) return -1;   // pire cas = trame brute + 16 o de marge tANS
+static inline uint8_t xv_med_pred(uint8_t a, uint8_t b, uint8_t c) {
+    int mn = a < b ? a : b;
+    int mx = a > b ? a : b;
+    if (c >= mx) return (uint8_t)mn;
+    if (c <= mn) return (uint8_t)mx;
+    return (uint8_t)((int)a + (int)b - (int)c);
+}
+
+/* SubGreen + MED 2D forward transform (bit-exact mod 256). */
+static void xv_subgreen_med_fwd(const uint8_t *rgb, uint32_t w, uint32_t h, uint8_t *out) {
+    size_t stride = (size_t)w * 3u;
+    for (uint32_t y = 0; y < h; y++) {
+        size_t row = (size_t)y * stride;
+        for (uint32_t x = 0; x < w; x++) {
+            size_t o = row + (size_t)x * 3u;
+            uint8_t r = (uint8_t)(rgb[o] - rgb[o + 1u]);
+            uint8_t g = rgb[o + 1u];
+            uint8_t b = (uint8_t)(rgb[o + 2u] - rgb[o + 1u]);
+            uint8_t cur[3] = {r, g, b};
+            for (int c = 0; c < 3; c++) {
+                uint8_t pred = 0;
+                if (x > 0 && y > 0) {
+                    size_t oa = o - 3u;
+                    size_t ob = o - stride;
+                    size_t oc = ob - 3u;
+                    uint8_t ra = (uint8_t)(rgb[oa] - rgb[oa + 1u]);
+                    uint8_t ga = rgb[oa + 1u];
+                    uint8_t ba = (uint8_t)(rgb[oa + 2u] - rgb[oa + 1u]);
+                    uint8_t rb = (uint8_t)(rgb[ob] - rgb[ob + 1u]);
+                    uint8_t gb = rgb[ob + 1u];
+                    uint8_t bb = (uint8_t)(rgb[ob + 2u] - rgb[ob + 1u]);
+                    uint8_t rc = (uint8_t)(rgb[oc] - rgb[oc + 1u]);
+                    uint8_t gc = rgb[oc + 1u];
+                    uint8_t bc = (uint8_t)(rgb[oc + 2u] - rgb[oc + 1u]);
+                    uint8_t pa = c == 0 ? ra : (c == 1 ? ga : ba);
+                    uint8_t pb = c == 0 ? rb : (c == 1 ? gb : bb);
+                    uint8_t pc = c == 0 ? rc : (c == 1 ? gc : bc);
+                    pred = xv_med_pred(pa, pb, pc);
+                } else if (x > 0) {
+                    size_t oa = o - 3u;
+                    pred = c == 0 ? (uint8_t)(rgb[oa] - rgb[oa + 1u])
+                         : (c == 1 ? rgb[oa + 1u] : (uint8_t)(rgb[oa + 2u] - rgb[oa + 1u]));
+                } else if (y > 0) {
+                    size_t ob = o - stride;
+                    pred = c == 0 ? (uint8_t)(rgb[ob] - rgb[ob + 1u])
+                         : (c == 1 ? rgb[ob + 1u] : (uint8_t)(rgb[ob + 2u] - rgb[ob + 1u]));
+                }
+                out[o + (size_t)c] = (uint8_t)(cur[c] - pred);
+            }
+        }
+    }
+}
+
+/* SubGreen + MED 2D inverse transform (in-place or src->dst, bit-exact mod 256). */
+static void xv_subgreen_med_inv(const uint8_t *res, uint32_t w, uint32_t h, uint8_t *rgb) {
+    size_t stride = (size_t)w * 3u;
+    for (uint32_t y = 0; y < h; y++) {
+        size_t row = (size_t)y * stride;
+        for (uint32_t x = 0; x < w; x++) {
+            size_t o = row + (size_t)x * 3u;
+            uint8_t sg[3];
+            for (int c = 0; c < 3; c++) {
+                uint8_t pred = 0;
+                if (x > 0 && y > 0) {
+                    size_t oa = o - 3u;
+                    size_t ob = o - stride;
+                    size_t oc = ob - 3u;
+                    uint8_t pa = c == 0 ? (uint8_t)(rgb[oa] - rgb[oa + 1u])
+                               : (c == 1 ? rgb[oa + 1u] : (uint8_t)(rgb[oa + 2u] - rgb[oa + 1u]));
+                    uint8_t pb = c == 0 ? (uint8_t)(rgb[ob] - rgb[ob + 1u])
+                               : (c == 1 ? rgb[ob + 1u] : (uint8_t)(rgb[ob + 2u] - rgb[ob + 1u]));
+                    uint8_t pc = c == 0 ? (uint8_t)(rgb[oc] - rgb[oc + 1u])
+                               : (c == 1 ? rgb[oc + 1u] : (uint8_t)(rgb[oc + 2u] - rgb[oc + 1u]));
+                    pred = xv_med_pred(pa, pb, pc);
+                } else if (x > 0) {
+                    size_t oa = o - 3u;
+                    pred = c == 0 ? (uint8_t)(rgb[oa] - rgb[oa + 1u])
+                         : (c == 1 ? rgb[oa + 1u] : (uint8_t)(rgb[oa + 2u] - rgb[oa + 1u]));
+                } else if (y > 0) {
+                    size_t ob = o - stride;
+                    pred = c == 0 ? (uint8_t)(rgb[ob] - rgb[ob + 1u])
+                         : (c == 1 ? rgb[ob + 1u] : (uint8_t)(rgb[ob + 2u] - rgb[ob + 1u]));
+                }
+                sg[c] = (uint8_t)(res[o + (size_t)c] + pred);
+            }
+            uint8_t g = sg[1];
+            rgb[o]      = (uint8_t)(sg[0] + g);
+            rgb[o + 1u] = g;
+            rgb[o + 2u] = (uint8_t)(sg[2] + g);
+        }
+    }
+}
+
+static inline uint32_t xv_lz_hash4(const uint8_t *p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return (v * 2654435761u) >> (32 - XV_LZ_HASH_BITS);
+}
+
+/*
+ * Fast LZ4-style byte-aligned LZ77 compressor (zero external deps).
+ * Token byte: high nibble = lit_len (15 => varint +255 bytes),
+ *             low nibble  = match_len - 4 (15 => varint +255 bytes).
+ * Followed by literals, then (unless at EOF) u16 LE distance in [1..65535].
+ * Returns compressed length, or 0 if output would exceed cap.
+ */
+static size_t xv_lz_compress(const uint8_t *src, size_t n, uint8_t *dst, size_t cap, int32_t ht[XV_LZ_HASH_SIZE]) {
+    if (n == 0 || cap < 8) return 0;
+    for (size_t i = 0; i < XV_LZ_HASH_SIZE; i++) ht[i] = -1;
+    size_t ip = 0, anchor = 0, op = 0;
+    size_t limit = n > 12 ? n - 12 : 0;
+
+    while (ip < limit) {
+        uint32_t h = xv_lz_hash4(src + ip);
+        int32_t ref_i = ht[h];
+        ht[h] = (int32_t)ip;
+        if (ref_i < 0) { ip++; continue; }
+        size_t ref = (size_t)ref_i;
+        size_t dist = ip - ref;
+        if (dist == 0 || dist > XV_LZ_MAX_DIST || memcmp(src + ref, src + ip, 4) != 0) {
+            ip++;
+            continue;
+        }
+        size_t lit_len = ip - anchor;
+        size_t mlen = 4;
+        while (ip + mlen < n && src[ref + mlen] == src[ip + mlen]) mlen++;
+
+        /* Emit token + literals + u16 distance. */
+        size_t need = 1 + (lit_len >= 15 ? 1 + (lit_len - 15) / 255 : 0) + lit_len
+                    + 2 + (mlen - 4 >= 15 ? 1 + (mlen - 19) / 255 : 0);
+        if (op + need >= cap) return 0;
+
+        uint8_t *tok = dst + op++;
+        size_t lcode = lit_len >= 15 ? 15 : lit_len;
+        size_t mcode = (mlen - 4) >= 15 ? 15 : (mlen - 4);
+        *tok = (uint8_t)((lcode << 4) | mcode);
+        if (lcode == 15) {
+            size_t rem = lit_len - 15;
+            while (rem >= 255) { dst[op++] = 255; rem -= 255; }
+            dst[op++] = (uint8_t)rem;
+        }
+        if (lit_len) { memcpy(dst + op, src + anchor, lit_len); op += lit_len; }
+        put16(dst + op, (uint16_t)dist);
+        op += 2;
+        if (mcode == 15) {
+            size_t rem = mlen - 19;
+            while (rem >= 255) { dst[op++] = 255; rem -= 255; }
+            dst[op++] = (uint8_t)rem;
+        }
+        ip += mlen;
+        anchor = ip;
+        if (ip < limit) {
+            ht[xv_lz_hash4(src + ip - 2)] = (int32_t)(ip - 2);
+        }
+    }
+
+    size_t lit_len = n - anchor;
+    size_t need = 1 + (lit_len >= 15 ? 1 + (lit_len - 15) / 255 : 0) + lit_len;
+    if (op + need > cap) return 0;
+    size_t lcode = lit_len >= 15 ? 15 : lit_len;
+    dst[op++] = (uint8_t)(lcode << 4);
+    if (lcode == 15) {
+        size_t rem = lit_len - 15;
+        while (rem >= 255) { dst[op++] = 255; rem -= 255; }
+        dst[op++] = (uint8_t)rem;
+    }
+    if (lit_len) { memcpy(dst + op, src + anchor, lit_len); op += lit_len; }
+    return op;
+}
+
+static int xv_lz_decompress(const uint8_t *src, size_t src_len, uint8_t *dst, size_t dst_len) {
+    size_t ip = 0, op = 0;
+    while (ip < src_len) {
+        uint8_t tok = src[ip++];
+        size_t lit_len = (size_t)(tok >> 4);
+        if (lit_len == 15) {
+            uint8_t s;
+            do {
+                if (ip >= src_len) return -1;
+                s = src[ip++];
+                if (lit_len > dst_len - op) return -1;
+                lit_len += s;
+            } while (s == 255);
+        }
+        if (lit_len > src_len - ip || lit_len > dst_len - op) return -1;
+        if (lit_len) {
+            memcpy(dst + op, src + ip, lit_len);
+            ip += lit_len;
+            op += lit_len;
+        }
+        if (ip == src_len) break;
+        if (src_len - ip < 2) return -1;
+        size_t dist = (size_t)get16(src + ip);
+        ip += 2;
+        if (dist == 0 || dist > op) return -1;
+        size_t mlen = (size_t)(tok & 0x0Fu);
+        if (mlen == 15) {
+            uint8_t s;
+            do {
+                if (ip >= src_len) return -1;
+                s = src[ip++];
+                if (mlen > dst_len - op) return -1;
+                mlen += s;
+            } while (s == 255);
+        }
+        if (mlen > dst_len - op || 4u > (dst_len - op) - mlen) return -1;
+        mlen += 4u;
+        for (size_t i = 0; i < mlen; i++) {
+            dst[op + i] = dst[op - dist + i];
+        }
+        op += mlen;
+    }
+    return (op == dst_len) ? 0 : -1;
+}
+
+XV_EXPORT xv_ctx *xv_ctx_create(void) {
+    return (xv_ctx *)calloc(1, sizeof(xv_ctx));
+}
+
+XV_EXPORT void xv_ctx_destroy(xv_ctx *ctx) {
+    if (!ctx) return;
+    free(ctx->delta);
+    free(ctx->res);
+    free(ctx->work);
+    free(ctx->pad);
+    free(ctx->alt);
+    free(ctx);
+}
+
+XV_EXPORT int xv_encode_frame_ctx(xv_ctx *ctx, const uint8_t *rgb, int w, int h,
+                                  const uint8_t *prev, uint8_t *out, int cap) {
+    if (!ctx || w <= 0 || h <= 0 || !rgb || !out) return -1;
+    size_t npix = (size_t)w * (size_t)h, raw = npix * 3u, pad_n = (npix + 7u) & ~7ULL;
+    if ((size_t)cap < 5u + raw + 64u) return -1;
     const uint8_t *src = rgb;
 
-    if(prev){
-        if(!xv_grow(&g_delta,&g_delta_cap,raw)) return -1;
-        uint8_t nz=0;
-        for(size_t i=0;i<raw;i++){ uint8_t d=(uint8_t)(rgb[i]-prev[i]); g_delta[i]=d; nz|=d; }
-        if(!nz){ out[0]=3; put32(out+1,0); return 5; }   // trame identique
-        src = g_delta;
+    if (prev) {
+        if (!xv_grow(&ctx->delta, &ctx->delta_cap, raw)) return -1;
+        uint8_t nz = 0;
+        for (size_t i = 0; i < raw; i++) {
+            uint8_t d = (uint8_t)(rgb[i] - prev[i]);
+            ctx->delta[i] = d;
+            nz |= d;
+        }
+        if (!nz) { out[0] = 3; put32(out + 1, 0); return 5; }
+        src = ctx->delta;
     }
-    if(!xv_grow(&g_work,&g_work_cap,pad_n*7+65536)) return -1;
-    size_t csz = encode_mode3_rgb2d(src,(uint32_t)w,(uint32_t)h,out+5,g_work);
-    if(csz==0 || csz >= raw){                            // incompressible -> brut
-        out[0]=2; put32(out+1,(uint32_t)raw); memcpy(out+5,rgb,raw); return (int)(5+raw);
+    if (!xv_grow(&ctx->work, &ctx->work_cap, pad_n * 7u + 65536u)) return -1;
+    size_t csz = encode_mode3_rgb2d(src, (uint32_t)w, (uint32_t)h, out + 5, ctx->work);
+    if (csz == 0 || csz >= raw) {
+        out[0] = 2; put32(out + 1, (uint32_t)raw); memcpy(out + 5, rgb, raw);
+        return (int)(5u + raw);
     }
-    out[0]= prev?1:0; put32(out+1,(uint32_t)csz);
-    return (int)(5+csz);
+    out[0] = prev ? 1 : 0;
+    put32(out + 1, (uint32_t)csz);
+    return (int)(5u + csz);
 }
 
-XV_EXPORT int xv_decode_frame(const uint8_t *in, int len, int w, int h,
-                              const uint8_t *prev, uint8_t *rgb){
-    if(!in || len<5 || w<=0 || h<=0 || !rgb) return -1;
-    uint8_t type=in[0]; uint32_t psz=get32(in+1);
-    if((size_t)psz+5 > (size_t)len) return -1;
-    size_t raw=(size_t)w*h*3;
-    if(type==3){ if(!prev) return -1; memcpy(rgb,prev,raw); return 0; }
-    if(type==2){ if(psz!=raw) return -1; memcpy(rgb,in+5,raw); return 0; }
-    if(type>1) return -1;
-    if(psz<20) return -1;
-    uint32_t bw,bh; memcpy(&bw,in+5,4); memcpy(&bh,in+9,4);
-    if(bw!=(uint32_t)w || bh!=(uint32_t)h) return -1;
+XV_EXPORT int xv_encode_frame_v2_ctx(xv_ctx *ctx, const uint8_t *rgb, int w, int h,
+                                     const uint8_t *prev, uint8_t *out, int cap) {
+    if (!ctx || w <= 0 || h <= 0 || !rgb || !out) return -1;
+    int best_n = xv_encode_frame_ctx(ctx, rgb, w, h, prev, out, cap);
+    if (best_n < 0 || out[0] == 3) return best_n;
 
-    if(!xv_grow(&g_pad,&g_pad_cap,(size_t)psz+16)) return -1;
-    memcpy(g_pad,in+5,psz); memset(g_pad+psz,0,16);
-    size_t pad_n=((size_t)w*h+7)&~7ULL;
-    if(!xv_grow(&g_work,&g_work_cap,pad_n*7+65536)) return -1;
+    size_t raw = (size_t)w * (size_t)h * 3u;
+    const uint8_t *src = prev ? ctx->delta : rgb;
+    if (!xv_grow(&ctx->res, &ctx->res_cap, raw)) return best_n;
+    size_t alt_cap = raw + 128u;
+    if (!xv_grow(&ctx->alt, &ctx->alt_cap, alt_cap)) return best_n;
 
-    decode_mode3_rgb2d(g_pad,rgb,g_work);
-    if(type==1){
-        if(!prev) return -1;
-        for(size_t i=0;i<raw;i++) rgb[i]=(uint8_t)(rgb[i]+prev[i]);
+    xv_subgreen_med_fwd(src, (uint32_t)w, (uint32_t)h, ctx->res);
+    size_t lz_n = xv_lz_compress(ctx->res, raw, ctx->alt + 12u, alt_cap - 12u, ctx->ht);
+    if (lz_n > 0 && (17u + lz_n) < (size_t)best_n && (17u + lz_n) <= (size_t)cap) {
+        uint32_t psz = (uint32_t)(12u + lz_n);
+        out[0] = prev ? 6 : 5;
+        put32(out + 1, psz);
+        put32(out + 5, (uint32_t)w);
+        put32(out + 9, (uint32_t)h);
+        put32(out + 13, (uint32_t)lz_n);
+        memcpy(out + 17, ctx->alt + 12u, lz_n);
+        return (int)(17u + lz_n);
+    }
+    return best_n;
+}
+
+XV_EXPORT int xv_decode_frame_ctx(xv_ctx *ctx, const uint8_t *in, int len, int w, int h,
+                                  const uint8_t *prev, uint8_t *rgb) {
+    if (!ctx || !in || len < 5 || w <= 0 || h <= 0 || !rgb) return -1;
+    uint8_t type = in[0];
+    uint32_t psz = get32(in + 1);
+    if ((size_t)psz + 5u > (size_t)len) return -1;
+    size_t raw = (size_t)w * (size_t)h * 3u;
+    if (type == 3) { if (!prev) return -1; memcpy(rgb, prev, raw); return 0; }
+    if (type == 2) { if (psz != raw) return -1; memcpy(rgb, in + 5, raw); return 0; }
+    if (type == 5 || type == 6) {
+        if (psz < 12u) return -1;
+        uint32_t bw = get32(in + 5), bh = get32(in + 9), lz_len = get32(in + 13);
+        if (bw != (uint32_t)w || bh != (uint32_t)h || (size_t)lz_len + 12u != (size_t)psz) return -1;
+        if (type == 6 && !prev) return -1;
+        if (!xv_grow(&ctx->res, &ctx->res_cap, raw)) return -1;
+        if (xv_lz_decompress(in + 17, lz_len, ctx->res, raw) != 0) return -1;
+        xv_subgreen_med_inv(ctx->res, (uint32_t)w, (uint32_t)h, rgb);
+        if (type == 6) {
+            for (size_t i = 0; i < raw; i++) rgb[i] = (uint8_t)(rgb[i] + prev[i]);
+        }
+        return 0;
+    }
+    if (type > 1) return -1;
+    if (psz < 20u) return -1;
+    uint32_t bw, bh;
+    memcpy(&bw, in + 5, 4);
+    memcpy(&bh, in + 9, 4);
+    if (bw != (uint32_t)w || bh != (uint32_t)h) return -1;
+
+    if (!xv_grow(&ctx->pad, &ctx->pad_cap, (size_t)psz + 16u)) return -1;
+    memcpy(ctx->pad, in + 5, psz);
+    memset(ctx->pad + psz, 0, 16);
+    size_t pad_n = ((size_t)w * (size_t)h + 7u) & ~7ULL;
+    if (!xv_grow(&ctx->work, &ctx->work_cap, pad_n * 7u + 65536u)) return -1;
+
+    decode_mode3_rgb2d(ctx->pad, rgb, ctx->work);
+    if (type == 1) {
+        if (!prev) return -1;
+        for (size_t i = 0; i < raw; i++) rgb[i] = (uint8_t)(rgb[i] + prev[i]);
     }
     return 0;
 }
 
-/* Taille maximale d'un payload pour une trame w*h (pour l'allocation appelant). */
-XV_EXPORT int xv_max_frame(int w, int h){ return w*h*3*2 + 4096; }
+XV_EXPORT int xv_encode_frame(const uint8_t *rgb, int w, int h,
+                              const uint8_t *prev, uint8_t *out, int cap) {
+    return xv_encode_frame_ctx(&g_default_ctx, rgb, w, h, prev, out, cap);
+}
 
-/* Compression d'un plan d'octets brut (différence de trames) -> blob. 0 = incompressible. */
-XV_EXPORT int xv_compress_plane(const uint8_t *plane, int w, int h, uint8_t *out, int cap){
-    if(!plane || !out || w <= 0 || h <= 0) return -1;
-    size_t npix = (size_t)w * (size_t)h * 3, pad_n = ((size_t)w * (size_t)h + 7) & ~7ULL;
-    if((size_t)cap < npix + 64) return -1;
-    if(!xv_grow(&g_work, &g_work_cap, pad_n * 7 + 65536)) return -1;
-    size_t c = encode_mode3_rgb2d(plane, (uint32_t)w, (uint32_t)h, out, g_work);
-    if(c == 0 || c >= npix) return 0;          /* 0 = stocker brut */
+XV_EXPORT int xv_decode_frame(const uint8_t *in, int len, int w, int h,
+                              const uint8_t *prev, uint8_t *rgb) {
+    return xv_decode_frame_ctx(&g_default_ctx, in, len, w, h, prev, rgb);
+}
+
+XV_EXPORT int xv_max_frame(int w, int h) { return w * h * 3 * 2 + 4096; }
+
+XV_EXPORT int xv_compress_plane(const uint8_t *plane, int w, int h, uint8_t *out, int cap) {
+    if (!plane || !out || w <= 0 || h <= 0) return -1;
+    size_t npix = (size_t)w * (size_t)h * 3u, pad_n = ((size_t)w * (size_t)h + 7u) & ~7ULL;
+    if ((size_t)cap < npix + 64u) return -1;
+    if (!xv_grow(&g_default_ctx.work, &g_default_ctx.work_cap, pad_n * 7u + 65536u)) return -1;
+    size_t c = encode_mode3_rgb2d(plane, (uint32_t)w, (uint32_t)h, out, g_default_ctx.work);
+    if (c == 0 || c >= npix) return 0;
     return (int)c;
 }
 
-XV_EXPORT int xv_decompress_plane(const uint8_t *in, int len, int w, int h, uint8_t *plane){
-    if(!in || !plane || len <= 0 || w <= 0 || h <= 0) return -1;
-    size_t npix = (size_t)w * (size_t)h * 3, pad_n = ((size_t)w * (size_t)h + 7) & ~7ULL;
-    if(!xv_grow(&g_pad, &g_pad_cap, (size_t)len + 16)) return -1;
-    if(!xv_grow(&g_work, &g_work_cap, pad_n * 7 + 65536)) return -1;
-    memcpy(g_pad, in, len); memset(g_pad + len, 0, 16);
-    decode_mode3_rgb2d(g_pad, plane, g_work);
+XV_EXPORT int xv_decompress_plane(const uint8_t *in, int len, int w, int h, uint8_t *plane) {
+    if (!in || !plane || len <= 0 || w <= 0 || h <= 0) return -1;
+    size_t npix = (size_t)w * (size_t)h * 3u, pad_n = ((size_t)w * (size_t)h + 7u) & ~7ULL;
+    if (!xv_grow(&g_default_ctx.pad, &g_default_ctx.pad_cap, (size_t)len + 16u)) return -1;
+    if (!xv_grow(&g_default_ctx.work, &g_default_ctx.work_cap, pad_n * 7u + 65536u)) return -1;
+    memcpy(g_default_ctx.pad, in, (size_t)len);
+    memset(g_default_ctx.pad + len, 0, 16);
+    decode_mode3_rgb2d(g_default_ctx.pad, plane, g_default_ctx.work);
     return (int)npix;
 }

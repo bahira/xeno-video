@@ -55,7 +55,7 @@ XSV1_HDR = struct.Struct("<4sHHIIII32s")
 XVL_HDR = struct.Struct("<III")
 XVL_MAGIC = 0x314C5658
 
-FRAME_TYPE_NAMES = {0: "I", 1: "P", 2: "raw", 3: "skip", 4: "P4"}
+FRAME_TYPE_NAMES = {0: "I", 1: "P", 2: "raw", 3: "skip", 4: "P4", 5: "I-LZ", 6: "P-LZ"}
 XL_ARENA_SLOTS = 16
 
 _HELPER_C_SOURCE = r'''
@@ -299,6 +299,21 @@ class XenoVideoNative:
             u8p, ctypes.c_int, ctypes.c_int, ctypes.c_int, u8p,
         ]
         self._xv.xv_decompress_plane.restype = ctypes.c_int
+        self._xv.xv_ctx_create.argtypes = []
+        self._xv.xv_ctx_create.restype = ctypes.c_void_p
+        self._xv.xv_ctx_destroy.argtypes = [ctypes.c_void_p]
+        self._xv.xv_ctx_destroy.restype = None
+        self._xv.xv_encode_frame_v2_ctx.argtypes = [
+            ctypes.c_void_p, u8p, ctypes.c_int, ctypes.c_int, u8p, u8p, ctypes.c_int,
+        ]
+        self._xv.xv_encode_frame_v2_ctx.restype = ctypes.c_int
+        self._xv.xv_decode_frame_ctx.argtypes = [
+            ctypes.c_void_p, u8p, ctypes.c_int, ctypes.c_int, ctypes.c_int, u8p, u8p,
+        ]
+        self._xv.xv_decode_frame_ctx.restype = ctypes.c_int
+        self._ctx_v2 = self._xv.xv_ctx_create()
+        if not self._ctx_v2:
+            raise MemoryError("xv_ctx_create() returned NULL")
 
         self._hlp = ctypes.CDLL(str(self.helper_so))
         self._hlp.xsv_seal_tile_c.argtypes = [u8p, ctypes.c_uint32, u32p]
@@ -330,6 +345,7 @@ class XenoVideoNative:
         prev: Optional[bytes] = None,
         *,
         adaptive_plane: bool = False,
+        v2: bool = False,
     ) -> bytes:
         raw_len = w * h * 3
         if len(rgb) != raw_len:
@@ -343,13 +359,23 @@ class XenoVideoNative:
         out_buf = ctypes.create_string_buffer(cap)
 
         with self._lock:
-            n = int(
-                self._xv.xv_encode_frame(
-                    self._u8p(cur_buf), w, h,
-                    self._u8p(prev_buf) if prev_buf is not None else None,
-                    self._u8p(out_buf), cap,
+            if v2:
+                n = int(
+                    self._xv.xv_encode_frame_v2_ctx(
+                        self._ctx_v2,
+                        self._u8p(cur_buf), w, h,
+                        self._u8p(prev_buf) if prev_buf is not None else None,
+                        self._u8p(out_buf), cap,
+                    )
                 )
-            )
+            else:
+                n = int(
+                    self._xv.xv_encode_frame(
+                        self._u8p(cur_buf), w, h,
+                        self._u8p(prev_buf) if prev_buf is not None else None,
+                        self._u8p(out_buf), cap,
+                    )
+                )
             if n < 0:
                 raise RuntimeError(f"xv_encode_frame failed ({n})")
             best = out_buf.raw[:n]
@@ -398,14 +424,15 @@ class XenoVideoNative:
             else:
                 in_buf = ctypes.create_string_buffer(payload, len(payload))
                 rc = int(
-                    self._xv.xv_decode_frame(
+                    self._xv.xv_decode_frame_ctx(
+                        self._ctx_v2,
                         self._u8p(in_buf), len(payload), w, h,
                         self._u8p(prev_buf) if prev_buf is not None else None,
                         self._u8p(out_buf),
                     )
                 )
                 if rc != 0:
-                    raise ValueError(f"xv_decode_frame failed ({rc}) for frame type {ftype}")
+                    raise ValueError(f"xv_decode_frame_ctx failed ({rc}) for frame type {ftype}")
 
         return out_buf.raw
 
@@ -486,11 +513,13 @@ def pack_xsv1(
     fps_ms: int = 500,
     keyint: int = 30,
     adaptive_plane: bool = True,
+    codec_mode: str = "v1",
     native: Optional[XenoVideoNative] = None,
 ) -> Tuple[bytes, Dict[str, Any]]:
     """Encode RGB24 frames into an `XSV1` container (`.xv` + `XVL1` CRC32C tiles)."""
     if not frames:
         raise ValueError("pack_xsv1 requires at least one frame")
+    use_v2 = codec_mode == "v2"
     eng = native or XenoVideoNative()
     raw_hash = hashlib.sha256()
     records: List[bytes] = []
@@ -501,7 +530,7 @@ def pack_xsv1(
     for idx, rgb in enumerate(frames):
         raw_hash.update(rgb)
         ref = None if (keyint > 0 and idx % keyint == 0) else prev
-        payload = eng.encode_frame(rgb, w, h, ref, adaptive_plane=adaptive_plane)
+        payload = eng.encode_frame(rgb, w, h, ref, adaptive_plane=adaptive_plane, v2=use_v2)
         hdr = eng.seal_tile(payload)
         tname = FRAME_TYPE_NAMES.get(payload[0], str(payload[0]))
         type_counts[tname] = type_counts.get(tname, 0) + 1
@@ -509,7 +538,7 @@ def pack_xsv1(
         prev = rgb
 
     enc_s = time.perf_counter() - t0
-    flags = XSV1_FLAG_ADAPTIVE if adaptive_plane else 0
+    flags = (XSV1_FLAG_ADAPTIVE if adaptive_plane else 0) | (2 if use_v2 else 0)
     digest = raw_hash.digest()
     blob = XSV1_HDR.pack(XSV1_MAGIC, XSV1_VERSION, flags, w, h, fps_ms, len(frames), digest) + b"".join(records)
     raw_bytes = len(frames) * w * h * 3
@@ -526,6 +555,7 @@ def pack_xsv1(
         "raw_sha256": digest.hex(),
         "xsv1_sha256": hashlib.sha256(blob).hexdigest(),
         "adaptive_plane": adaptive_plane,
+        "codec_mode": codec_mode,
     }
     return blob, meta
 
@@ -577,7 +607,7 @@ def unpack_xsv1(
                 raise ValueError(f"Unrecoverable XVL1 CRC32C corruption at frame {idx}")
             healed_frames += 1
 
-        ref = prev if payload[0] in (1, 3, 4) else None
+        ref = prev if payload[0] in (1, 3, 4, 6) else None
         rgb = eng.decode_frame(payload, w, h, ref)
         raw_hash.update(rgb)
         frames.append(rgb)
