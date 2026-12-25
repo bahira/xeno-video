@@ -133,6 +133,8 @@ class TestSwarmVisual(unittest.TestCase):
             sids.append(sid)
 
         st = arena.stats()
+        if (REPO_ROOT.parent / "xeno-lang" / "tools" / "persistent_runner.py").is_file():
+            self.assertEqual(st["evict_backend"], "xl-c99")
         self.assertEqual(st["pinned_evictions"], 0)
         self.assertGreaterEqual(st["evictions"], 4)
         self.assertLessEqual(st["peak_hot_bytes"], arena.max_hot_bytes)

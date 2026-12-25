@@ -96,23 +96,23 @@ MIT.
 ## S6 `XENO-VIDEO-LAZARUS` (`2026-12-21`)
 
 Clean-room CRC32C GF(2) tile self-healing header (`video/xeno_video_lazarus.h`, tested in CI with GCC `-O3 -Wall -Wextra -Werror` and `-fsanitize=address,undefined`):
-- **`64 KiB` tile seal:** `0.926–1.229 ms` (`50.9–67.5 MiB/s`).
-- **Heal 4 scattered bytes:** **`2.460–3.915 ms`** (`memcmp == 0`, **`PSNR = ∞ dB`**).
-- **Heal 4-byte burst:** **`2.009–2.514 ms`** (`memcmp == 0`, **`PSNR = ∞ dB`**).
-- Honest limit: requires known erased/corrupted byte offsets and caps unique recovery at `k <= 4` bytes per 32-bit CRC32C header.
+- **`64 KiB` tile seal (SSE4.2 + compile-time table):** **`0.009 ms` (`6783.2 MiB/s`)** *(up from `0.926–1.229 ms`, ~`100×` faster)*.
+- **Heal 4 scattered bytes:** **`0.290 ms`** (`ASan/UBSan`: `0.804 ms`, `memcmp == 0`, **`PSNR = ∞ dB`**) *(down from `2.460–3.915 ms`)*.
+- **Heal 4-byte burst:** **`0.311 ms`** (`ASan/UBSan`: `0.911 ms`, `memcmp == 0`, **`PSNR = ∞ dB`**) *(down from `2.009–2.514 ms`)*.
+- Honest limit: requires known erased/corrupted byte offsets and caps unique recovery at `k <= 4` bytes per 32-bit CRC32C header (rank-deficient random 4-offset subsets honestly return `-1`).
 - Interactive tile visualizer: **[bahira.github.io/xeno-video](https://bahira.github.io/xeno-video/)**.
 
-## Swarm Visual Context Protocol (`.xsv1` + `XVM v5`/`v3`, `2026-12-22`)
+## Swarm Visual Context Protocol (`.xsv1` + `XVM v5`/`v3`, `2026-12-25`)
 
 Added zero-NumPy/zero-OpenCV multi-agent visual context tooling:
-- `video/xeno_swarm_visual.py`: thread-safe C99 wrapper over `xeno_video.c` + `xeno_video_lazarus.h`, canonical `XSV1` container (`.xv` adaptive + `XVL1` CRC32C + final RGB24 SHA-256), `XVMSwarmVisualArena` (`XVM v5` bounded hot RAM + pinned keyframes + SHA-256 cold slabs), `materialize_preview()` (keyframe PNG, 2×3 contact sheet PNG, animated GIF), and Playwright/Chrome capture helper.
+- `video/xeno_swarm_visual.py`: thread-safe C99 wrapper over `xeno_video.c` + `xeno_video_lazarus.h` (SSE4.2 CRC32C + `O(1)` 512-slot blind-1B syndrome hash table), canonical `XSV1` container (`.xv` adaptive + `XVL1` CRC32C + final RGB24 SHA-256), `XVMSwarmVisualArena` (`XVM v5` bounded hot RAM + live XL C99 `xl_persistent_xvm_arena_evict_i32` + pinned keyframes + SHA-256 cold slabs), `materialize_preview()` (keyframe PNG, 2×3 contact sheet PNG, animated GIF), and Playwright/Chrome capture helper.
 - `video/bench_swarm_visual.py`: full 9-codec + Lazarus + `XVM v5`/`v3` benchmark harness on real `1280×720` browser dashboards (`44` frames, `116.02 MiB` raw RGB24):
-  - `XENO .xv (std)`: **`47.76 MiB/s` encode** (`55.21 ms/frame`, `19.50%` raw, `PSNR = inf`) — **`17.1×` faster** than `WebP lossless` (`2.79 MiB/s`, `6.83%` raw) and **`1.85×` faster** than `PNG lvl=6` (`25.86 MiB/s`, `8.85%` raw).
-  - `XSV1 + zlib-6`: **`16.50%` raw** (`6.06×`), `memcmp == 0`; `Anim GIF` (`4.65%` raw) alters `12.66%` of pixels (`41.26 dB`, preview-only).
-  - `XVL1` Lazarus: `xvl_heal_at` healed `30/40` random 4-byte scattered sets bit-exact (honest `-1` on rank-deficient 32×32 GF(2) subsets); blind 1-byte recovery **`4/4` (`100%`)**.
-  - `XVM v5` (`4 MiB` cap): **`2.64 MiB` peak hot RAM (`44.0×` cut)**, `pinned_evictions=0`, `44/44` SHA-256 OK (`32.07 ms` p50 restore).
-  - `XVM v3` (`libxenofs.so` `LD_PRELOAD`, deleted files): `raw_rgb_tape` `141.91 MiB/s` (`VmRSS 2.75 MiB`), `xsv1_bundle` `194.30 MiB/s` (`VmRSS 2.61 MiB`), exact FNV-1a parity.
-- `tests/test_swarm_visual.py`: stdlib `unittest` suite (**`4/4 PASS` in `0.191s`**).
+  - `XENO .xv (std)`: **`46.18 MiB/s` encode** (`57.09 ms/frame`, `19.39%` raw, `PSNR = inf`) — **`16.7×` faster** than `WebP lossless` (`2.77 MiB/s`, `6.82%` raw) and **`1.80×` faster** than `PNG lvl=6` (`25.71 MiB/s`, `8.86%` raw).
+  - `Anim WebP (lossless)`: **`4.84%` raw**, `exact=True`, `PSNR = inf`; `XSV1 + zlib-6`: **`16.46%` raw** (`6.07×`), `memcmp == 0`; `Anim GIF` (`4.66%` raw) alters `12.69%` of pixels (`41.19 dB`, preview-only).
+  - `XVL1` Lazarus: `xvl_heal_at` healed **`31/40`** random 4-byte scattered sets at **`0.618–0.896 ms` p50** (`17.8×–22.1×` faster than scalar); blind 1-byte recovery **`4/4` (`100%`) at `11.34–25.82 ms`** (`19.9×–35.9×` faster).
+  - `XVM v5` (`xl-c99` live, `4 MiB` cap): **`2.64 MiB` peak hot RAM (`44.0×` cut)**, `pinned_evictions=0`, `44/44` SHA-256 OK (`31.88 ms` p50 restore).
+  - `XVM v3` (`libxenofs.so` `LD_PRELOAD`, deleted files): `raw_rgb_tape` `141.85 MiB/s` (`VmRSS 2.75 MiB`), `xsv1_bundle` **`217.84 MiB/s`** (`VmRSS 2.61 MiB`), exact FNV-1a parity.
+- `tests/test_swarm_visual.py`: stdlib `unittest` suite (**`4/4 PASS`**, verifying `evict_backend == "xl-c99"`).
 
 ## XENO 13-Site Ecosystem Observatory
 

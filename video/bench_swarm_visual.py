@@ -272,7 +272,7 @@ def benchmark_workload(
     dec_ms = (time.perf_counter() - t0) * 1000.0
     rows.append(_row_metrics("WebP lossless (frame)", sum(len(b) for b in blobs), raw_bytes, n_frames, enc_ms, dec_ms, _agg_diff(native, frames, dec, w, h)))
 
-    # 5. Animated WebP lossless
+    # 5. Animated WebP lossless (libwebp coalesces identical consecutive frames; expand back for exact timeline parity)
     bio = BytesIO()
     t0 = time.perf_counter()
     imgs[0].save(
@@ -283,20 +283,30 @@ def benchmark_workload(
     awebp = bio.getvalue()
     enc_ms = (time.perf_counter() - t0) * 1000.0
     t0 = time.perf_counter()
+    unique_idx = [i for i in range(n_frames) if i == 0 or frames[i] != frames[i - 1]]
     with Image.open(BytesIO(awebp)) as im_w:
-        dec = []
         seq_n = getattr(im_w, "n_frames", 1)
+        stored = []
         for i in range(seq_n):
             im_w.seek(i)
-            dur = int(im_w.info.get("duration", 500) or 500)
-            rep = max(1, int(round(dur / 500.0)))
-            fb = im_w.convert("RGB").tobytes()
-            dec.extend([fb] * rep)
-        while len(dec) < n_frames:
-            dec.append(dec[-1])
-        dec = dec[:n_frames]
+            stored.append(im_w.convert("RGB").tobytes())
+        if seq_n == len(unique_idx):
+            dec = []
+            for pos in range(seq_n):
+                end = unique_idx[pos + 1] if (pos + 1) < seq_n else n_frames
+                rep = end - unique_idx[pos]
+                dec.extend([stored[pos]] * rep)
+        else:
+            dec = list(stored)
+            while len(dec) < n_frames:
+                dec.append(dec[-1])
+            dec = dec[:n_frames]
     dec_ms = (time.perf_counter() - t0) * 1000.0
-    rows.append(_row_metrics("Anim WebP (lossless)", len(awebp), raw_bytes, n_frames, enc_ms, dec_ms, _agg_diff(native, frames, dec, w, h)))
+    rows.append(_row_metrics(
+        "Anim WebP (lossless)", len(awebp), raw_bytes, n_frames, enc_ms, dec_ms,
+        _agg_diff(native, frames, dec, w, h),
+        {"stored_frames": seq_n},
+    ))
 
     # 6. Animated GIF (256-color full-res, optimize) — quantify lossy distortion honestly!
     bio = BytesIO()

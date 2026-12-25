@@ -102,6 +102,20 @@ int xsv_heal_1byte_blind_c(uint8_t *tile, const uint32_t *hdr3, size_t *offset_o
     for (int b = 0; b < 8; b++) {
         basis[b] = xvl_crc_delta_byte((uint8_t)(1u << b));
     }
+    /* Precompute O(1) open-addressed syndrome -> byte-diff hash table (512 slots for 255 entries). */
+    uint32_t syn_keys[512];
+    uint8_t syn_vals[512];
+    memset(syn_keys, 0, sizeof(syn_keys));
+    memset(syn_vals, 0, sizeof(syn_vals));
+    for (uint32_t d = 1u; d <= 255u; d++) {
+        uint32_t syn = 0;
+        for (int b = 0; b < 8; b++) if ((d >> b) & 1u) syn ^= basis[b];
+        uint32_t slot = (syn * 2654435761u) >> 23;
+        while (syn_vals[slot] != 0) slot = (slot + 1u) & 511u;
+        syn_keys[slot] = syn;
+        syn_vals[slot] = (uint8_t)d;
+    }
+
     /* Compute inverse 1-byte step matrix to walk backward from the end. */
     uint32_t step[32], inv[32];
     xvl_gf2_mat_zero_step(step);
@@ -125,36 +139,31 @@ int xsv_heal_1byte_blind_c(uint8_t *tile, const uint32_t *hdr3, size_t *offset_o
             }
         }
     }
-    /* aug_r is transpose-inverted column mapping: convert row-form to col-form. */
     for (int i = 0; i < 32; i++) inv[i] = 0;
     for (int r = 0; r < 32; r++) {
         for (int c = 0; c < 32; c++) {
             if ((aug_r[r] >> c) & 1u) inv[c] |= (1u << r);
         }
     }
-    /* Verify step * inv == I by checking xvl_gf2_mul_vec(step, inv[0]). */
     if (xvl_gf2_mul_vec(step, inv[0]) != 1u) {
-        /* Fallback: aug_r is already column-mapped depending on convention. */
         memcpy(inv, aug_r, sizeof(inv));
     }
 
     uint32_t cur = target;
     for (size_t back = 0; back < h.tile_len; back++) {
-        if (cur >= 1u && cur <= 255u) {
-            /* Direct check when delta happens to sit in unshifted low byte. */
-        }
-        for (uint32_t d = 1; d <= 255u; d++) {
-            uint32_t syn = 0;
-            for (int b = 0; b < 8; b++) if ((d >> b) & 1u) syn ^= basis[b];
-            if (syn == cur) {
+        uint32_t slot = (cur * 2654435761u) >> 23;
+        while (syn_vals[slot] != 0) {
+            if (syn_keys[slot] == cur) {
+                uint8_t d = syn_vals[slot];
                 size_t off = h.tile_len - 1u - back;
-                tile[off] ^= (uint8_t)d;
+                tile[off] ^= d;
                 if (xvl_crc32c(tile, h.tile_len) == h.crc32c) {
                     if (offset_out) *offset_out = off;
                     return 0;
                 }
-                tile[off] ^= (uint8_t)d;
+                tile[off] ^= d;
             }
+            slot = (slot + 1u) & 511u;
         }
         cur = xvl_gf2_mul_vec(inv, cur);
     }
@@ -606,8 +615,8 @@ def _try_load_xl_evict_fn() -> Tuple[Optional[Callable[..., int]], str]:
             sys.path.insert(0, str(DEFAULT_XENO_LANG_DIR))
         from tools.persistent_runner import compile_persistent_engine  # type: ignore
 
-        lib_path = compile_persistent_engine()
-        lib = ctypes.CDLL(str(lib_path))
+        res = compile_persistent_engine()
+        lib = res[0] if isinstance(res, tuple) else ctypes.CDLL(str(res))
         fn = lib.xl_persistent_xvm_arena_evict_i32
         fn.argtypes = [
             ctypes.POINTER(ctypes.c_float),

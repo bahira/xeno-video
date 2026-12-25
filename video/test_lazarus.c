@@ -26,6 +26,18 @@ int main(void) {
         orig[i] = (uint8_t)(rng >> 33);
     }
 
+    /* 0. Hardware SSE4.2 vs software table parity (all tail lengths 0..63 + full 64 KiB) */
+    for (size_t ln = 0; ln <= 63u; ln++) {
+        if (xvl_crc32c(orig, ln) != xvl_crc32c_sw(orig, ln)) {
+            fprintf(stderr, "FAIL: CRC32C hw/sw mismatch at len=%zu\n", ln);
+            return 7;
+        }
+    }
+    if (xvl_crc32c(orig, TILE_BYTES) != xvl_crc32c_sw(orig, TILE_BYTES)) {
+        fprintf(stderr, "FAIL: CRC32C hw/sw mismatch at TILE_BYTES\n");
+        return 8;
+    }
+
     xvl_header_t hdr;
     double t0 = now_ms();
     xvl_seal_tile(orig, TILE_BYTES, &hdr);
