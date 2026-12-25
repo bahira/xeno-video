@@ -16,12 +16,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build and run S6 XENO-VIDEO-LAZARUS (O3 + ASan/UBSan)
+      - name: Build and run S6 XENO-VIDEO-LAZARUS (O3 + ASan/UBSan + hardening zero-alloc)
         run: |
           gcc -std=c99 -O3 -Wall -Wextra -Werror video/test_lazarus.c -o /tmp/test_lazarus
           /tmp/test_lazarus
           gcc -std=c99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer video/test_lazarus.c -o /tmp/test_lazarus_san
           /tmp/test_lazarus_san
+          gcc -std=c99 -O3 -Wall -Wextra -Werror -DXVL_TEST_WRAP_ALLOC -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc video/test_lazarus_hardening.c -o /tmp/test_lazarus_hardening
+          /tmp/test_lazarus_hardening
+          gcc -std=c99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer video/test_lazarus_hardening.c -o /tmp/test_lazarus_hardening_san
+          /tmp/test_lazarus_hardening_san
 
   xv-v2-c99:
     runs-on: ubuntu-latest

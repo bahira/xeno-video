@@ -109,6 +109,39 @@ typedef struct {
 } xvl_header_t;
 
 #define XVL_MAGIC 0x314C5658u
+#define XVL_HEADER_BYTES 12u
+#define XVL_MAX_TILE_BYTES (64u * 1024u * 1024u)
+
+typedef enum {
+    XVL_INSPECT_OK = 0,
+    XVL_INSPECT_NEED_MORE_BYTES = 1,
+    XVL_INSPECT_BAD_MAGIC = -1,
+    XVL_INSPECT_BAD_LEN = -2
+} xvl_inspect_status_t;
+
+static inline uint32_t xvl_rd32_le(const uint8_t *p) {
+    return ((uint32_t)p[0]) |
+           ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static inline xvl_inspect_status_t xvl_inspect_header(
+    const uint8_t *buf,
+    size_t len,
+    xvl_header_t *out
+) {
+    if (!buf || !out) return XVL_INSPECT_BAD_MAGIC;
+    if (len < XVL_HEADER_BYTES) return XVL_INSPECT_NEED_MORE_BYTES;
+    uint32_t magic = xvl_rd32_le(buf);
+    if (magic != XVL_MAGIC) return XVL_INSPECT_BAD_MAGIC;
+    uint32_t tile_len = xvl_rd32_le(buf + 4u);
+    if (tile_len == 0u || tile_len > XVL_MAX_TILE_BYTES) return XVL_INSPECT_BAD_LEN;
+    out->magic = magic;
+    out->tile_len = tile_len;
+    out->crc32c = xvl_rd32_le(buf + 8u);
+    return XVL_INSPECT_OK;
+}
 
 static inline void xvl_seal_tile(const uint8_t *tile, uint32_t len, xvl_header_t *hdr) {
     hdr->magic = XVL_MAGIC;
@@ -188,7 +221,10 @@ static inline int xvl_heal_at(
     const size_t *offsets,
     size_t k
 ) {
-    if (!tile || !hdr || hdr->magic != XVL_MAGIC || k == 0 || k > 4) return -1;
+    if (!tile || !hdr || !offsets || hdr->magic != XVL_MAGIC || k == 0 || k > 4) return -1;
+    for (size_t i = 0; i < k; i++) {
+        if (offsets[i] >= hdr->tile_len) return -1;
+    }
     uint32_t cur = xvl_crc32c(tile, hdr->tile_len);
     uint32_t target = cur ^ hdr->crc32c;
     if (target == 0) return 0; /* already intact */
