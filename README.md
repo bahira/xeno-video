@@ -7,6 +7,7 @@
 [![CI](https://github.com/bahira/xeno-video/actions/workflows/ci.yml/badge.svg)](https://github.com/bahira/xeno-video/actions/workflows/ci.yml)
 [![Shift-Left](https://github.com/bahira/xeno-video/actions/workflows/shift-left.yml/badge.svg)](https://github.com/bahira/xeno-video/actions/workflows/shift-left.yml)
 [![GitHub Pages](https://img.shields.io/badge/GitHub%20Pages-Live%20Visualizer-22c55e?logo=github)](https://bahira.github.io/xeno-video/)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bahira/xeno-video/blob/main/notebooks/xeno_video_t4_colab.ipynb)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Support-Ko--fi-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/bahira)
 
@@ -143,6 +144,7 @@ No H.264 decoder ships in this repo: the smoke test checks Annex-B framing
 | [`video/xeno_playwright_recorder.py`](video/xeno_playwright_recorder.py) / [`tests/test_playwright_recorder.py`](tests/test_playwright_recorder.py) | Playwright E2E/agent `XSV1 v2` recorder, `--arena-mib` RAM cap, bit-exact `compare` + diff PNG heatmap |
 | [`video/term_to_xv2.py`](video/term_to_xv2.py) | Scrolling terminal/CI log → RGB24 → `.xv2` (`stdin` pipe) or `.xsv1` (`git log`: `0.62%–0.65%` raw, `6.43× < PNG`) |
 | [`video/xeno_dataset.py`](video/xeno_dataset.py) / [`tests/test_xeno_dataset.py`](tests/test_xeno_dataset.py) | Zero-dep `.xv2` ML dataset loader: `IDX1` random-access, zero-decode `skip`/`P-SCRL dy` scan, ViT-16 patch mask, JSONL manifest, optional NumPy/PyTorch adapters |
+| [`notebooks/xeno_video_t4_colab.ipynb`](notebooks/xeno_video_t4_colab.ipynb) | Ready-to-run Google Colab T4 lab: native build, `term_to_xv2`, GF(2) 3B heal, `IDX1` `seek`, ViT-16 mask, PyTorch FP16 AMP `DataLoader` training |
 | [`video/xeno_full_suite.c`](video/xeno_full_suite.c) | Bundled Mode 3 (`tANS-10`) engine (AVX2/BMI2, NEON & portable `-mno-avx2`, UBSan-clean, Clang-clean) |
 | [`video/xeno_video_lazarus.h`](video/xeno_video_lazarus.h) | `XVL1` SSE4.2 CRC32C, `xvl_inspect_header()`, `xvl_heal_at()`, `xvl_mitm_4holes_scratch()` |
 | [`tests/test_fuzz_corpus.c`](tests/test_fuzz_corpus.c) | 2,000-iteration deterministic fuzz harness across 5 parsers (`ASan`/`UBSan`) |
