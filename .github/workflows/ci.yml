@@ -18,7 +18,7 @@ jobs:
       - name: Run Swarm Visual unit tests
         run: |
           python -m pip install --quiet pillow
-          python -m unittest tests/test_swarm_visual.py tests/test_playwright_recorder.py -v
+          python -m unittest tests/test_swarm_visual.py tests/test_playwright_recorder.py tests/test_xeno_dataset.py -v
 
   lazarus-c99:
     runs-on: ubuntu-latest

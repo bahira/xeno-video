@@ -63,7 +63,7 @@ verify-py:
 	python3 -m py_compile video/*.py tests/*.py
 	python3 video/verify_integrity.py
 	python3 tests/test_xv01_compat.py
-	python3 -m unittest tests/test_swarm_visual.py tests/test_playwright_recorder.py -v
+	python3 -m unittest tests/test_swarm_visual.py tests/test_playwright_recorder.py tests/test_xeno_dataset.py -v
 
 clean:
 	rm -rf $(BUILD_DIR)

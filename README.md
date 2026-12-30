@@ -141,7 +141,8 @@ No H.264 decoder ships in this repo: the smoke test checks Annex-B framing
 | [`video/xeno_video_cli.c`](video/xeno_video_cli.c) | Zero-dep C CLI: `info`, `verify`, `encode` (file or `-` stdin), `decode`, `seek` (`O(log K)` `IDX1`), `diff`, `heal`, `selftest` |
 | [`video/xeno_wasm_decoder.c`](video/xeno_wasm_decoder.c) / [`tests/test_wasm_decoder.mjs`](tests/test_wasm_decoder.mjs) | Pure freestanding zero-import `wasm32` decoder (`types 2,3,5-9`) + `XVL1` GF(2) 4B healer (`10,050 B`, 0 libc/WASI) |
 | [`video/xeno_playwright_recorder.py`](video/xeno_playwright_recorder.py) / [`tests/test_playwright_recorder.py`](tests/test_playwright_recorder.py) | Playwright E2E/agent `XSV1 v2` recorder, `--arena-mib` RAM cap, bit-exact `compare` + diff PNG heatmap |
-| [`video/term_to_xv2.py`](video/term_to_xv2.py) | Scrolling terminal/CI log → RGB24 → `.xv2` (`stdin` pipe) or `.xsv1` (`git log`: `0.65%` raw, `6.43× < PNG`) |
+| [`video/term_to_xv2.py`](video/term_to_xv2.py) | Scrolling terminal/CI log → RGB24 → `.xv2` (`stdin` pipe) or `.xsv1` (`git log`: `0.62%–0.65%` raw, `6.43× < PNG`) |
+| [`video/xeno_dataset.py`](video/xeno_dataset.py) / [`tests/test_xeno_dataset.py`](tests/test_xeno_dataset.py) | Zero-dep `.xv2` ML dataset loader: `IDX1` random-access, zero-decode `skip`/`P-SCRL dy` scan, ViT-16 patch mask, JSONL manifest, optional NumPy/PyTorch adapters |
 | [`video/xeno_full_suite.c`](video/xeno_full_suite.c) | Bundled Mode 3 (`tANS-10`) engine (AVX2/BMI2, NEON & portable `-mno-avx2`, UBSan-clean, Clang-clean) |
 | [`video/xeno_video_lazarus.h`](video/xeno_video_lazarus.h) | `XVL1` SSE4.2 CRC32C, `xvl_inspect_header()`, `xvl_heal_at()`, `xvl_mitm_4holes_scratch()` |
 | [`tests/test_fuzz_corpus.c`](tests/test_fuzz_corpus.c) | 2,000-iteration deterministic fuzz harness across 5 parsers (`ASan`/`UBSan`) |
@@ -164,6 +165,11 @@ make cli
 /tmp/xeno-video-build/xeno_video_cli selftest
 git log -n 80 --stat | python3 video/term_to_xv2.py /tmp/log.xv2 --compare-png
 /tmp/xeno-video-build/xeno_video_cli seek /tmp/log.xv2 10 /tmp/frame10.rgb
+
+# ML dataset scan / manifest / sparse ViT-16 patch bench (optional PyTorch via ds.to_torch_dataset())
+python3 video/xeno_dataset.py scan /tmp/log.xv2
+python3 video/xeno_dataset.py bench /tmp/log.xv2 --patch-size 16
+python3 video/xeno_dataset.py manifest /tmp/log.xv2 /tmp/manifest.jsonl --patches
 
 # Playwright E2E / agent visual recording & golden-master regression gate
 python3 video/xeno_playwright_recorder.py record https://example.com /tmp/run.xsv1 --arena-mib 4
