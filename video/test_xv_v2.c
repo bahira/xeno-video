@@ -112,9 +112,71 @@ int main(void) {
     assert(xv_decode_frame_ctx(c1, bad_hdr, sizeof(bad_hdr), W, H, NULL, dec) == -1);
     uint8_t bad_dist[20] = {5, 15, 0, 0, 0, 64, 1, 0, 0, 180, 0, 0, 0, 3, 0, 0, 0, 0x00, 0x05, 0x00};
     assert(xv_decode_frame_ctx(c1, bad_dist, sizeof(bad_dist), W, H, NULL, dec) == -1);
-    /* P-LZ without prev rejected */
+    /* P-LZ / P-LZT without prev rejected */
     assert(xv_encode_frame_v2_ctx(c1, ui0, W, H, NULL, enc1, CAP) > 0);
-    assert(xv_decode_frame_ctx(c1, enc2, p_v2, W, H, NULL, dec) == -1 || enc2[0] != 6);
+    assert(xv_decode_frame_ctx(c1, enc2, p_v2, W, H, NULL, dec) == -1 || (enc2[0] != 6 && enc2[0] != 8));
+
+    /* 6. Direct I-LZT/P-LZT corrupt headers rejected (bad lz_len, truncated, bad t_len) */
+    uint8_t bad_lzt_huge[23] = {7, 18, 0, 0, 0, 64, 1, 0, 0, 180, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 2, 0, 0, 0, 0xFF, 0};
+    assert(xv_decode_frame_ctx(c1, bad_lzt_huge, sizeof(bad_lzt_huge), W, H, NULL, dec) == -1);
+    uint8_t bad_lzt_tlen[22] = {7, 17, 0, 0, 0, 64, 1, 0, 0, 180, 0, 0, 0, 4, 0, 0, 0, 99, 0, 0, 0, 0xFF};
+    assert(xv_decode_frame_ctx(c1, bad_lzt_tlen, sizeof(bad_lzt_tlen), W, H, NULL, dec) == -1);
+
+    /* 7. Standalone zero-aware 5-lane tANS-11: ALL tail lengths N = 1..300 + skew + corruption */
+    {
+        uint8_t src[300], comp[2048], rev[2048], rec[300];
+        uint32_t s = 0x13579BDFu;
+        for (size_t n = 1; n <= 300; n++) {
+            for (size_t i = 0; i < n; i++) src[i] = (uint8_t)((xorshift32(&s) % 10u) < 7u ? 0u : (xorshift32(&s) & 7u));
+            size_t cn = xt11_compress(src, n, comp, sizeof(comp), rev, sizeof(rev));
+            assert(cn > 0);
+            assert(xt11_decompress(comp, cn, rec, n) == 0);
+            assert(memcmp(src, rec, n) == 0);
+        }
+        /* Constant single-symbol mode 0xFF */
+        memset(src, 0x42, 77);
+        size_t c1b = xt11_compress(src, 77, comp, sizeof(comp), rev, sizeof(rev));
+        assert(c1b == 2 && comp[0] == 0xFF && comp[1] == 0x42);
+        assert(xt11_decompress(comp, c1b, rec, 77) == 0 && memcmp(src, rec, 77) == 0);
+        /* Extreme skew: 1 rare symbol + 299 zeros (exercises norm=1 / nb=11) */
+        memset(src, 0, 300);
+        src[137] = 255;
+        size_t csk = xt11_compress(src, 300, comp, sizeof(comp), rev, sizeof(rev));
+        assert(csk > 0 && xt11_decompress(comp, csk, rec, 300) == 0 && memcmp(src, rec, 300) == 0);
+        /* Single bit-flip in payload or bad length rejected */
+        assert(xt11_decompress(comp, csk - 1, rec, 300) == -1);
+        comp[csk - 1] ^= 0x01;
+        assert(xt11_decompress(comp, csk, rec, 300) == -1);
+        printf("[PASS] xt11: N=1..300 tails, constant, extreme skew, and corrupt rejection PASS\n");
+    }
+
+    /* 8. M3 #53 Mode 3 header validation & xv_max_frame overflow guard */
+    {
+        int m3_n = xv_encode_frame_ctx(c1, ui0, W, H, NULL, enc1, CAP);
+        assert(m3_n > 25 && enc1[0] == 0);
+        uint8_t bad_m3[25];
+        memcpy(bad_m3, enc1, sizeof(bad_m3));
+        /* Oversized csz[0] */
+        bad_m3[13] = 0xF0; bad_m3[14] = 0xFF; bad_m3[15] = 0xFF; bad_m3[16] = 0xFF;
+        assert(xv_decode_frame_ctx(c1, bad_m3, (int)sizeof(bad_m3), W, H, NULL, dec) == -1);
+        /* Zero csz[0] */
+        bad_m3[13] = 0; bad_m3[14] = 0; bad_m3[15] = 0; bad_m3[16] = 0;
+        assert(xv_decode_frame_ctx(c1, bad_m3, (int)sizeof(bad_m3), W, H, NULL, dec) == -1);
+        /* Plane API validation */
+        int pn = xv_compress_plane(ui0, W, H, enc1, CAP);
+        assert(pn > 0);
+        assert(xv_decompress_plane(enc1, pn, W, H, dec) == (int)RAW);
+        assert(xv_decompress_plane(enc1, pn, W, H + 1, dec) == -1);
+        assert(xv_decompress_plane(enc1, pn - 4, W, H, dec) == -1);
+        uint8_t bad_p[64];
+        memcpy(bad_p, enc1, 64);
+        bad_p[8] = 0xF0; bad_p[9] = 0xFF; bad_p[10] = 0xFF; bad_p[11] = 0xFF;
+        assert(xv_decompress_plane(bad_p, pn, W, H, dec) == -1);
+        /* Overflow guard */
+        assert(xv_max_frame(0, 100) == -1);
+        assert(xv_max_frame(50000, 50000) == -1);
+        printf("[PASS] M3 #53 Mode 3 header validation & overflow guards PASS\n");
+    }
 
     xv_ctx_destroy(c1);
     xv_ctx_destroy(c2);

@@ -6,10 +6,12 @@
  *
  * Format de trame (little-endian) :
  *   u8  type     0=I (Mode 3), 1=P (Mode 3 delta), 2=raw, 3=skip,
- *                5=I-LZ (SubGreen+MED+LZ77), 6=P-LZ (delta+SubGreen+MED+LZ77)
+ *                5=I-LZ (SubGreen+MED+LZ77), 6=P-LZ (delta+SubGreen+MED+LZ77),
+ *                7=I-LZT (SubGreen+MED+LZ77+tANS11), 8=P-LZT (delta+SubGreen+MED+LZ77+tANS11)
  *   u32 taille   taille du payload
- *   payload      blob Mode 3 (I/P), w*h*3 octets bruts (raw), ou
- *                [u32 w][u32 h][u32 lz_len][lz_bytes] (I-LZ/P-LZ)
+ *   payload      blob Mode 3 (I/P), w*h*3 octets bruts (raw),
+ *                [u32 w][u32 h][u32 lz_len][lz_bytes] (I-LZ/P-LZ), ou
+ *                [u32 w][u32 h][u32 lz_len][u32 t_len][tans11_bytes] (I-LZT/P-LZT)
  *
  * Type 4 (produit par player.py, pas par xv_encode_frame) : trame P "plane"
  *   u8  type = 4 | u32 c | c octets = plan MED compressé par xv_compress_plane
@@ -32,6 +34,9 @@
 #include "xeno_full_suite.c"
 #undef main
 
+#include "xeno_tans11.h"
+
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,6 +63,10 @@ typedef struct xv_ctx {
     size_t   pad_cap;
     uint8_t *alt;
     size_t   alt_cap;
+    uint8_t *tans_buf;
+    size_t   tans_buf_cap;
+    uint8_t *tans_rev;
+    size_t   tans_rev_cap;
     int32_t  ht[XV_LZ_HASH_SIZE];
 } xv_ctx;
 
@@ -69,6 +78,63 @@ static int xv_grow(uint8_t **p, size_t *cap, size_t need) {
     if (!q) return 0;
     *p = q;
     *cap = need;
+    return 1;
+}
+
+static inline int xv_raw_bytes_checked(int w, int h, size_t *out_raw) {
+    if (w <= 0 || h <= 0 || !out_raw) return 0;
+    size_t sw = (size_t)w, sh = (size_t)h;
+    if (sw > SIZE_MAX / sh) return 0;
+    size_t npix = sw * sh;
+    if (npix > (SIZE_MAX - 65536u) / 14u) return 0;
+    *out_raw = npix * 3u;
+    return 1;
+}
+
+static inline int xv_validate_tans10_stream(const uint8_t *p, uint32_t len) {
+    if (!p || len < 2u) return 0;
+    if (p[0] == 0xFFu) return 1;
+    if (p[0] != 0x01u) return 0;
+    uint32_t n_syms = (uint32_t)p[1] + 1u;
+    uint64_t hdr = 2ULL + (uint64_t)n_syms * 3ULL + 48ULL;
+    if (hdr > (uint64_t)len) return 0;
+    uint8_t seen[256];
+    memset(seen, 0, sizeof(seen));
+    uint32_t sum = 0u;
+    size_t pos = 2u;
+    for (uint32_t k = 0; k < n_syms; k++) {
+        uint8_t sym = p[pos++];
+        uint32_t f = (uint32_t)p[pos] | ((uint32_t)p[pos + 1u] << 8);
+        pos += 2u;
+        if (seen[sym] || f == 0u) return 0;
+        seen[sym] = 1u;
+        sum += f;
+    }
+    if (sum != L10) return 0;
+    const uint8_t *lens_p = p + pos + 16u;
+    uint64_t total_lane = 0ULL;
+    for (int l = 0; l < LANES; l++) {
+        uint32_t ll;
+        memcpy(&ll, lens_p + (size_t)l * 4u, 4u);
+        total_lane += ll;
+    }
+    return (hdr + total_lane <= (uint64_t)len) ? 1 : 0;
+}
+
+static inline int xv_validate_mode3_blob(const uint8_t *p, uint32_t len, int w, int h) {
+    if (!p || len < 20u || w <= 0 || h <= 0) return 0;
+    uint32_t bw, bh, c0, c1, c2;
+    memcpy(&bw, p + 0u, 4u);
+    memcpy(&bh, p + 4u, 4u);
+    memcpy(&c0, p + 8u, 4u);
+    memcpy(&c1, p + 12u, 4u);
+    memcpy(&c2, p + 16u, 4u);
+    if (bw != (uint32_t)w || bh != (uint32_t)h) return 0;
+    if (!c0 || !c1 || !c2) return 0;
+    if (20ULL + (uint64_t)c0 + (uint64_t)c1 + (uint64_t)c2 > (uint64_t)len) return 0;
+    if (!xv_validate_tans10_stream(p + 20u, c0)) return 0;
+    if (!xv_validate_tans10_stream(p + 20u + c0, c1)) return 0;
+    if (!xv_validate_tans10_stream(p + 20u + c0 + c1, c2)) return 0;
     return 1;
 }
 
@@ -303,13 +369,16 @@ XV_EXPORT void xv_ctx_destroy(xv_ctx *ctx) {
     free(ctx->work);
     free(ctx->pad);
     free(ctx->alt);
+    free(ctx->tans_buf);
+    free(ctx->tans_rev);
     free(ctx);
 }
 
 XV_EXPORT int xv_encode_frame_ctx(xv_ctx *ctx, const uint8_t *rgb, int w, int h,
                                   const uint8_t *prev, uint8_t *out, int cap) {
-    if (!ctx || w <= 0 || h <= 0 || !rgb || !out) return -1;
-    size_t npix = (size_t)w * (size_t)h, raw = npix * 3u, pad_n = (npix + 7u) & ~7ULL;
+    size_t raw = 0u;
+    if (!ctx || !rgb || !out || cap <= 0 || !xv_raw_bytes_checked(w, h, &raw)) return -1;
+    size_t npix = (size_t)w * (size_t)h, pad_n = (npix + 7u) & ~7ULL;
     if ((size_t)cap < 5u + raw + 64u) return -1;
     const uint8_t *src = rgb;
 
@@ -337,11 +406,11 @@ XV_EXPORT int xv_encode_frame_ctx(xv_ctx *ctx, const uint8_t *rgb, int w, int h,
 
 XV_EXPORT int xv_encode_frame_v2_ctx(xv_ctx *ctx, const uint8_t *rgb, int w, int h,
                                      const uint8_t *prev, uint8_t *out, int cap) {
-    if (!ctx || w <= 0 || h <= 0 || !rgb || !out) return -1;
+    size_t raw = 0u;
+    if (!ctx || !rgb || !out || cap <= 0 || !xv_raw_bytes_checked(w, h, &raw)) return -1;
     int best_n = xv_encode_frame_ctx(ctx, rgb, w, h, prev, out, cap);
     if (best_n < 0 || out[0] == 3) return best_n;
 
-    size_t raw = (size_t)w * (size_t)h * 3u;
     const uint8_t *src = prev ? ctx->delta : rgb;
     if (!xv_grow(&ctx->res, &ctx->res_cap, raw)) return best_n;
     size_t alt_cap = raw + 128u;
@@ -349,32 +418,55 @@ XV_EXPORT int xv_encode_frame_v2_ctx(xv_ctx *ctx, const uint8_t *rgb, int w, int
 
     xv_subgreen_med_fwd(src, (uint32_t)w, (uint32_t)h, ctx->res);
     size_t lz_n = xv_lz_compress(ctx->res, raw, ctx->alt + 12u, alt_cap - 12u, ctx->ht);
-    if (lz_n > 0 && (17u + lz_n) < (size_t)best_n && (17u + lz_n) <= (size_t)cap) {
-        uint32_t psz = (uint32_t)(12u + lz_n);
-        out[0] = prev ? 6 : 5;
-        put32(out + 1, psz);
-        put32(out + 5, (uint32_t)w);
-        put32(out + 9, (uint32_t)h);
-        put32(out + 13, (uint32_t)lz_n);
-        memcpy(out + 17, ctx->alt + 12u, lz_n);
-        return (int)(17u + lz_n);
+    if (lz_n > 0u) {
+        if ((17u + lz_n) < (size_t)best_n && (17u + lz_n) <= (size_t)cap) {
+            uint32_t psz = (uint32_t)(12u + lz_n);
+            out[0] = prev ? 6 : 5;
+            put32(out + 1, psz);
+            put32(out + 5, (uint32_t)w);
+            put32(out + 9, (uint32_t)h);
+            put32(out + 13, (uint32_t)lz_n);
+            memcpy(out + 17, ctx->alt + 12u, lz_n);
+            best_n = (int)(17u + lz_n);
+        }
+        /* Optional zero-aware 5-lane GPR-only tANS-11 entropy stage (types 7/8). */
+        if (lz_n <= raw + 128u &&
+            xv_grow(&ctx->tans_buf, &ctx->tans_buf_cap, lz_n + 1024u) &&
+            xv_grow(&ctx->tans_rev, &ctx->tans_rev_cap, lz_n * 2u + 64u)) {
+            size_t t_len = xt11_compress(
+                ctx->alt + 12u, lz_n,
+                ctx->tans_buf, ctx->tans_buf_cap,
+                ctx->tans_rev, ctx->tans_rev_cap
+            );
+            if (t_len > 0u && (21u + t_len) < (size_t)best_n && (21u + t_len) <= (size_t)cap) {
+                uint32_t psz = (uint32_t)(16u + t_len);
+                out[0] = prev ? 8 : 7;
+                put32(out + 1, psz);
+                put32(out + 5, (uint32_t)w);
+                put32(out + 9, (uint32_t)h);
+                put32(out + 13, (uint32_t)lz_n);
+                put32(out + 17, (uint32_t)t_len);
+                memcpy(out + 21, ctx->tans_buf, t_len);
+                best_n = (int)(21u + t_len);
+            }
+        }
     }
     return best_n;
 }
 
 XV_EXPORT int xv_decode_frame_ctx(xv_ctx *ctx, const uint8_t *in, int len, int w, int h,
                                   const uint8_t *prev, uint8_t *rgb) {
-    if (!ctx || !in || len < 5 || w <= 0 || h <= 0 || !rgb) return -1;
+    size_t raw = 0u;
+    if (!ctx || !in || len < 5 || !rgb || !xv_raw_bytes_checked(w, h, &raw)) return -1;
     uint8_t type = in[0];
     uint32_t psz = get32(in + 1);
-    if ((size_t)psz + 5u > (size_t)len) return -1;
-    size_t raw = (size_t)w * (size_t)h * 3u;
+    if ((uint64_t)psz + 5ULL > (uint64_t)len) return -1;
     if (type == 3) { if (!prev) return -1; memcpy(rgb, prev, raw); return 0; }
     if (type == 2) { if (psz != raw) return -1; memcpy(rgb, in + 5, raw); return 0; }
     if (type == 5 || type == 6) {
         if (psz < 12u) return -1;
         uint32_t bw = get32(in + 5), bh = get32(in + 9), lz_len = get32(in + 13);
-        if (bw != (uint32_t)w || bh != (uint32_t)h || (size_t)lz_len + 12u != (size_t)psz) return -1;
+        if (bw != (uint32_t)w || bh != (uint32_t)h || (uint64_t)lz_len + 12ULL != (uint64_t)psz) return -1;
         if (type == 6 && !prev) return -1;
         if (!xv_grow(&ctx->res, &ctx->res_cap, raw)) return -1;
         if (xv_lz_decompress(in + 17, lz_len, ctx->res, raw) != 0) return -1;
@@ -384,12 +476,27 @@ XV_EXPORT int xv_decode_frame_ctx(xv_ctx *ctx, const uint8_t *in, int len, int w
         }
         return 0;
     }
+    if (type == 7 || type == 8) {
+        if (psz < 16u) return -1;
+        uint32_t bw = get32(in + 5), bh = get32(in + 9);
+        uint32_t lz_len = get32(in + 13), t_len = get32(in + 17);
+        if (bw != (uint32_t)w || bh != (uint32_t)h) return -1;
+        if ((uint64_t)t_len + 16ULL != (uint64_t)psz) return -1;
+        if (lz_len == 0u || (size_t)lz_len > raw + 128u) return -1;
+        if (type == 8 && !prev) return -1;
+        if (!xv_grow(&ctx->alt, &ctx->alt_cap, (size_t)lz_len)) return -1;
+        if (!xv_grow(&ctx->res, &ctx->res_cap, raw)) return -1;
+        if (xt11_decompress(in + 21, (size_t)t_len, ctx->alt, (size_t)lz_len) != 0) return -1;
+        if (xv_lz_decompress(ctx->alt, (size_t)lz_len, ctx->res, raw) != 0) return -1;
+        xv_subgreen_med_inv(ctx->res, (uint32_t)w, (uint32_t)h, rgb);
+        if (type == 8) {
+            for (size_t i = 0; i < raw; i++) rgb[i] = (uint8_t)(rgb[i] + prev[i]);
+        }
+        return 0;
+    }
     if (type > 1) return -1;
-    if (psz < 20u) return -1;
-    uint32_t bw, bh;
-    memcpy(&bw, in + 5, 4);
-    memcpy(&bh, in + 9, 4);
-    if (bw != (uint32_t)w || bh != (uint32_t)h) return -1;
+    if (!xv_validate_mode3_blob(in + 5, psz, w, h)) return -1;
+    if (type == 1 && !prev) return -1;
 
     if (!xv_grow(&ctx->pad, &ctx->pad_cap, (size_t)psz + 16u)) return -1;
     memcpy(ctx->pad, in + 5, psz);
@@ -399,7 +506,6 @@ XV_EXPORT int xv_decode_frame_ctx(xv_ctx *ctx, const uint8_t *in, int len, int w
 
     decode_mode3_rgb2d(ctx->pad, rgb, ctx->work);
     if (type == 1) {
-        if (!prev) return -1;
         for (size_t i = 0; i < raw; i++) rgb[i] = (uint8_t)(rgb[i] + prev[i]);
     }
     return 0;
@@ -415,11 +521,17 @@ XV_EXPORT int xv_decode_frame(const uint8_t *in, int len, int w, int h,
     return xv_decode_frame_ctx(&g_default_ctx, in, len, w, h, prev, rgb);
 }
 
-XV_EXPORT int xv_max_frame(int w, int h) { return w * h * 3 * 2 + 4096; }
+XV_EXPORT int xv_max_frame(int w, int h) {
+    size_t raw = 0u;
+    if (!xv_raw_bytes_checked(w, h, &raw)) return -1;
+    if (raw > ((size_t)INT_MAX - 4096u) / 2u) return -1;
+    return (int)(raw * 2u + 4096u);
+}
 
 XV_EXPORT int xv_compress_plane(const uint8_t *plane, int w, int h, uint8_t *out, int cap) {
-    if (!plane || !out || w <= 0 || h <= 0) return -1;
-    size_t npix = (size_t)w * (size_t)h * 3u, pad_n = ((size_t)w * (size_t)h + 7u) & ~7ULL;
+    size_t npix = 0u;
+    if (!plane || !out || cap <= 0 || !xv_raw_bytes_checked(w, h, &npix)) return -1;
+    size_t pad_n = ((size_t)w * (size_t)h + 7u) & ~7ULL;
     if ((size_t)cap < npix + 64u) return -1;
     if (!xv_grow(&g_default_ctx.work, &g_default_ctx.work_cap, pad_n * 7u + 65536u)) return -1;
     size_t c = encode_mode3_rgb2d(plane, (uint32_t)w, (uint32_t)h, out, g_default_ctx.work);
@@ -428,8 +540,10 @@ XV_EXPORT int xv_compress_plane(const uint8_t *plane, int w, int h, uint8_t *out
 }
 
 XV_EXPORT int xv_decompress_plane(const uint8_t *in, int len, int w, int h, uint8_t *plane) {
-    if (!in || !plane || len <= 0 || w <= 0 || h <= 0) return -1;
-    size_t npix = (size_t)w * (size_t)h * 3u, pad_n = ((size_t)w * (size_t)h + 7u) & ~7ULL;
+    size_t npix = 0u;
+    if (!in || !plane || len < 20 || !xv_raw_bytes_checked(w, h, &npix)) return -1;
+    if (!xv_validate_mode3_blob(in, (uint32_t)len, w, h)) return -1;
+    size_t pad_n = ((size_t)w * (size_t)h + 7u) & ~7ULL;
     if (!xv_grow(&g_default_ctx.pad, &g_default_ctx.pad_cap, (size_t)len + 16u)) return -1;
     if (!xv_grow(&g_default_ctx.work, &g_default_ctx.work_cap, pad_n * 7u + 65536u)) return -1;
     memcpy(g_default_ctx.pad, in, (size_t)len);

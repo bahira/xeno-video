@@ -22,7 +22,7 @@ jobs:
           gcc -std=gnu99 -O3 -mavx2 -mbmi2 -mfma -Wall -Wextra -Werror -Wno-unused-function -Wno-array-bounds -I video video/bench_ci.c -lm -o /tmp/xeno_video_bench
           /tmp/xeno_video_bench > xeno-video-bench.json
           cat xeno-video-bench.json
-          gcc -std=gnu99 -O1 -g -mavx2 -mbmi2 -mfma -Wall -Wextra -Wno-unused-function -Wno-array-bounds -fsanitize=address -fno-omit-frame-pointer -I video video/bench_ci.c -lm -o /tmp/xeno_video_bench_san
+          gcc -std=gnu99 -O1 -g -mavx2 -mbmi2 -mfma -Wall -Wextra -Wno-unused-function -Wno-array-bounds -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -I video video/bench_ci.c -lm -o /tmp/xeno_video_bench_san
           /tmp/xeno_video_bench_san > /dev/null
       - name: Publish summary
         run: |

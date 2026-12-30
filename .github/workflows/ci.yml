@@ -9,8 +9,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Byte-compile the player and tooling
-        run: python -m py_compile video/*.py
+      - name: Byte-compile player, tooling, and tests
+        run: python -m py_compile video/*.py tests/*.py
+      - name: Run M3 integrity checks
+        run: python video/verify_integrity.py
+      - name: Run Swarm Visual unit tests
+        run: |
+          python -m pip install --quiet pillow
+          python -m unittest tests/test_swarm_visual.py -v
 
   lazarus-c99:
     runs-on: ubuntu-latest
@@ -20,18 +26,20 @@ jobs:
         run: |
           gcc -std=c99 -O3 -Wall -Wextra -Werror video/test_lazarus.c -o /tmp/test_lazarus
           /tmp/test_lazarus
-          gcc -std=c99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer video/test_lazarus.c -o /tmp/test_lazarus_san
+          gcc -std=c99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer video/test_lazarus.c -o /tmp/test_lazarus_san
           /tmp/test_lazarus_san
           gcc -std=c99 -O3 -Wall -Wextra -Werror -DXVL_TEST_WRAP_ALLOC -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc video/test_lazarus_hardening.c -o /tmp/test_lazarus_hardening
           /tmp/test_lazarus_hardening
-          gcc -std=c99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer video/test_lazarus_hardening.c -o /tmp/test_lazarus_hardening_san
+          gcc -std=c99 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer video/test_lazarus_hardening.c -o /tmp/test_lazarus_hardening_san
           /tmp/test_lazarus_hardening_san
 
   xv-v2-c99:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build and run reentrant .xv v2 (LZ77 types 5/6)
+      - name: Build and run reentrant .xv v2 (types 5/6/7/8 + tANS-11 + M3 guards, O3 + ASan/UBSan)
         run: |
           gcc -std=gnu99 -O3 -mavx2 -mbmi2 -mfma -Wall -Wextra -Werror -Wno-unused-function -Wno-array-bounds -I video video/test_xv_v2.c -o /tmp/test_xv_v2 -lm
           /tmp/test_xv_v2
+          gcc -std=gnu99 -O1 -g -mavx2 -mbmi2 -mfma -Wall -Wextra -Werror -Wno-unused-function -Wno-array-bounds -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -I video video/test_xv_v2.c -o /tmp/test_xv_v2_san -lm
+          /tmp/test_xv_v2_san

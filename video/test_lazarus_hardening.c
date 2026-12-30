@@ -178,7 +178,11 @@ static int test_edge_tiles_and_heal(int *checks, int *heals_passed) {
         else if (xvl_heal_at(work, &hdr, good_off, 0u) != -1) rc = 24;
         else if (xvl_heal_at(work, &hdr, good_off, 5u) != -1) rc = 25;
         else if (xvl_heal_at(work, &hdr, oob_off, 2u) != -1) rc = 26;
-        else (*checks) += 7;
+        else {
+            size_t dup_off[2] = {5u, 5u};
+            if (xvl_heal_at(work, &hdr, dup_off, 2u) != -1) rc = 28;
+            else (*checks) += 8;
+        }
 
         /* 5-byte corruption must NOT yield exact recovery from 4 offsets */
         if (rc == 0) {
@@ -199,7 +203,131 @@ static int test_edge_tiles_and_heal(int *checks, int *heals_passed) {
     return rc;
 }
 
-static int write_receipt(const char *path, int checks, int heals, uint64_t alloc_calls, int wrap_enabled) {
+typedef struct {
+    const uint8_t *expected;
+    size_t expected_len;
+    int reject_all;
+} mitm_oracle_ctx_t;
+
+static int test_mitm_oracle(const uint8_t *tile, size_t len, void *ctx) {
+    const mitm_oracle_ctx_t *o = (const mitm_oracle_ctx_t *)ctx;
+    if (o->reject_all || len != o->expected_len) return 0;
+    return memcmp(tile, o->expected, len) == 0 ? 1 : 0;
+}
+
+static int test_mitm_4holes(int *checks, int *mitm_passed) {
+    enum { TILE_LEN = 4096, M_MAX = 64, H_LEN = 4 };
+    const size_t hole_off[4] = {13u, 517u, 2048u, 3900u};
+    const size_t hole_len[4] = {H_LEN, H_LEN, H_LEN, H_LEN};
+    size_t scratch_cap = xvl_mitm_4holes_scratch_bytes(M_MAX, hole_len);
+    if (scratch_cap == 0u) return 40;
+
+    uint8_t *orig = (uint8_t *)malloc(TILE_LEN);
+    uint8_t *work = (uint8_t *)malloc(TILE_LEN);
+    uint8_t *scratch = (uint8_t *)malloc(scratch_cap);
+    uint8_t (*cand_data)[M_MAX][H_LEN] = malloc(4u * sizeof(*cand_data));
+    const uint8_t *cand_ptrs[4][M_MAX];
+    if (!orig || !work || !scratch || !cand_data) {
+        free(orig); free(work); free(scratch); free(cand_data);
+        return 41;
+    }
+
+    uint64_t rng = 0xD00DF00D12345678ULL;
+    for (size_t i = 0; i < TILE_LEN; i++) orig[i] = (uint8_t)(rng_next(&rng) >> 33);
+    const size_t truth[4] = {9u, 42u, 17u, 61u};
+    for (int h = 0; h < 4; h++) {
+        for (size_t r = 0; r < M_MAX; r++) {
+            for (size_t t = 0; t < H_LEN; t++) cand_data[h][r][t] = (uint8_t)(rng_next(&rng) >> 33);
+            if (r == truth[h]) memcpy(cand_data[h][r], orig + hole_off[h], H_LEN);
+            cand_ptrs[h][r] = cand_data[h][r];
+        }
+    }
+    const uint8_t *const *cands[4] = {cand_ptrs[0], cand_ptrs[1], cand_ptrs[2], cand_ptrs[3]};
+
+    xvl_header_t hdr;
+    xvl_seal_tile(orig, TILE_LEN, &hdr);
+    memcpy(work, orig, TILE_LEN);
+    for (int h = 0; h < 4; h++) {
+        for (size_t t = 0; t < H_LEN; t++) work[hole_off[h] + t] ^= 0x5Au;
+    }
+
+#ifdef XVL_TEST_WRAP_ALLOC
+    g_alloc_gate = 1;
+#endif
+    int rc = 0;
+    size_t out_choice[4] = {0};
+    mitm_oracle_ctx_t octx = {orig, TILE_LEN, 0};
+
+    /* 1. Valid recovery from M=64 (64^4 = 16,777,216 combinations) with 0 heap allocs */
+    if (xvl_mitm_4holes_scratch(work, &hdr, hole_off, hole_len, cands, M_MAX,
+                                test_mitm_oracle, &octx, out_choice, scratch, scratch_cap) != 0) {
+        rc = 42;
+    } else if (memcmp(work, orig, TILE_LEN) != 0 ||
+               out_choice[0] != truth[0] || out_choice[1] != truth[1] ||
+               out_choice[2] != truth[2] || out_choice[3] != truth[3]) {
+        rc = 43;
+    } else {
+        (*mitm_passed)++;
+    }
+
+    /* 2. Oracle rejection must return -2 and leave tile untouched */
+    if (rc == 0) {
+        uint8_t *snapshot = (uint8_t *)work;
+        (void)snapshot;
+        for (int h = 0; h < 4; h++) work[hole_off[h]] ^= 0xFFu;
+        uint8_t saved0 = work[hole_off[0]];
+        octx.reject_all = 1;
+        int rr = xvl_mitm_4holes_scratch(work, &hdr, hole_off, hole_len, cands, M_MAX,
+                                         test_mitm_oracle, &octx, out_choice, scratch, scratch_cap);
+        if (rr != -2 || work[hole_off[0]] != saved0) rc = 44;
+        else (*checks)++;
+    }
+
+    /* 3. Negative checks: undersized scratch, overlapping holes, OOB hole, M=0, M=257 */
+    if (rc == 0) {
+        const size_t ov_off[4] = {10u, 12u, 200u, 300u};
+        const size_t oob_off[4] = {10u, 200u, 300u, TILE_LEN - 2u};
+        if (xvl_mitm_4holes_scratch(work, &hdr, hole_off, hole_len, cands, M_MAX,
+                                    test_mitm_oracle, &octx, out_choice, scratch, scratch_cap - 1u) != -1) rc = 45;
+        else if (xvl_mitm_4holes_scratch(work, &hdr, ov_off, hole_len, cands, M_MAX,
+                                         test_mitm_oracle, &octx, out_choice, scratch, scratch_cap) != -1) rc = 46;
+        else if (xvl_mitm_4holes_scratch(work, &hdr, oob_off, hole_len, cands, M_MAX,
+                                         test_mitm_oracle, &octx, out_choice, scratch, scratch_cap) != -1) rc = 47;
+        else if (xvl_mitm_4holes_scratch_bytes(0u, hole_len) != 0u) rc = 48;
+        else if (xvl_mitm_4holes_scratch_bytes(257u, hole_len) != 0u) rc = 49;
+        else (*checks) += 5;
+    }
+
+    /* 4. Uncorrupted tile still resolves exact choice matching truth (M=16 quick check) */
+    if (rc == 0) {
+        const size_t truth16[4] = {1u, 3u, 7u, 15u};
+        for (int h = 0; h < 4; h++) {
+            memcpy(cand_data[h][truth16[h]], orig + hole_off[h], H_LEN);
+            if (truth[h] != truth16[h]) cand_data[h][truth[h]][0] ^= 0x11u;
+        }
+        memcpy(work, orig, TILE_LEN);
+        octx.reject_all = 0;
+        size_t sc16 = xvl_mitm_4holes_scratch_bytes(16u, hole_len);
+        if (xvl_mitm_4holes_scratch(work, &hdr, hole_off, hole_len, cands, 16u,
+                                    test_mitm_oracle, &octx, out_choice, scratch, sc16) != 0 ||
+            memcmp(work, orig, TILE_LEN) != 0) {
+            rc = 50;
+        } else {
+            (*mitm_passed)++;
+        }
+    }
+
+#ifdef XVL_TEST_WRAP_ALLOC
+    g_alloc_gate = 0;
+#endif
+    free(orig);
+    free(work);
+    free(scratch);
+    free(cand_data);
+    return rc;
+}
+
+static int write_receipt(const char *path, int checks, int heals, int mitm_ok, uint64_t alloc_calls, int wrap_enabled) {
     FILE *f = fopen(path, "wb");
     if (!f) return -1;
     fprintf(f,
@@ -208,11 +336,13 @@ static int write_receipt(const char *path, int checks, int heals, uint64_t alloc
             "  \"status\": \"PASS\",\n"
             "  \"header_and_negative_checks\": %d,\n"
             "  \"boundary_heals_verified\": %d,\n"
+            "  \"mitm_4holes_verified\": %d,\n"
             "  \"null_offsets_guard\": true,\n"
+            "  \"duplicate_offset_guard\": true,\n"
             "  \"wrap_alloc_enabled\": %s,\n"
             "  \"hot_path_heap_allocs\": %" PRIu64 "\n"
             "}\n",
-            checks, heals, wrap_enabled ? "true" : "false", alloc_calls);
+            checks, heals, mitm_ok, wrap_enabled ? "true" : "false", alloc_calls);
     return fclose(f);
 }
 
@@ -224,6 +354,7 @@ int main(int argc, char **argv) {
 
     int checks = 0;
     int heals = 0;
+    int mitm_ok = 0;
     int rc = test_inspect_header(&checks);
     if (rc != 0) {
         fprintf(stderr, "FAIL: test_inspect_header rc=%d\n", rc);
@@ -232,6 +363,11 @@ int main(int argc, char **argv) {
     rc = test_edge_tiles_and_heal(&checks, &heals);
     if (rc != 0) {
         fprintf(stderr, "FAIL: test_edge_tiles_and_heal rc=%d\n", rc);
+        return rc;
+    }
+    rc = test_mitm_4holes(&checks, &mitm_ok);
+    if (rc != 0) {
+        fprintf(stderr, "FAIL: test_mitm_4holes rc=%d\n", rc);
         return rc;
     }
 
@@ -248,12 +384,12 @@ int main(int argc, char **argv) {
 #endif
 
     if (receipt_path) {
-        if (write_receipt(receipt_path, checks, heals, alloc_calls, wrap_enabled) != 0) {
+        if (write_receipt(receipt_path, checks, heals, mitm_ok, alloc_calls, wrap_enabled) != 0) {
             fprintf(stderr, "FAIL: could not write receipt %s\n", receipt_path);
             return 31;
         }
     }
-    printf("PASS LAZARUS-HARDENING: checks=%d boundary_heals=%d wrap_alloc=%d hot_path_heap_allocs=%" PRIu64 "\n",
-           checks, heals, wrap_enabled, alloc_calls);
+    printf("PASS LAZARUS-HARDENING: checks=%d boundary_heals=%d mitm_4holes=%d wrap_alloc=%d hot_path_heap_allocs=%" PRIu64 "\n",
+           checks, heals, mitm_ok, wrap_enabled, alloc_calls);
     return 0;
 }

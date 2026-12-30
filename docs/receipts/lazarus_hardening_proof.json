@@ -1,9 +1,11 @@
 {
   "suite": "xeno-video-lazarus-hardening",
   "status": "PASS",
-  "header_and_negative_checks": 50,
+  "header_and_negative_checks": 57,
   "boundary_heals_verified": 119,
+  "mitm_4holes_verified": 2,
   "null_offsets_guard": true,
+  "duplicate_offset_guard": true,
   "wrap_alloc_enabled": true,
   "hot_path_heap_allocs": 0
 }

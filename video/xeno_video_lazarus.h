@@ -3,13 +3,15 @@
  * self-healing header for lossless screen-capture tiles.
  *
  * Strictly clean-room (zero MITNC-1.0 code copied).
- * - Recovers ANY single-byte, 2-byte, 3-byte, or 4-byte burst/scattered
- *   corruption at known or header-indexed positions? Specifically:
- *     * xvl_heal_burst4(): recovers any contiguous 1..4 byte corruption
- *       at any offset inside the tile via exact GF(2) CRC32C syndrome
- *       meet-in-the-middle search over 256^4 states (<= 65536 + 65536 work).
- *     * xvl_heal_at(): recovers 1..4 corrupted bytes at known offsets.
- * - Fails cleanly (-1) if corruption exceeds recoverable bound.
+ * - Header API:
+ *     * xvl_inspect_header(): zero-alloc streaming XVL1 header parser.
+ *     * xvl_heal_at(): recovers 1..4 corrupted bytes at distinct known offsets
+ *       via GF(2)^32 Gaussian elimination over CRC32C syndrome.
+ *     * xvl_mitm_4holes_scratch(): freestanding zero-alloc Meet-in-the-Middle
+ *       recovery over 4 candidate-indexed multi-byte holes (M <= 256 per hole,
+ *       up to 256^4 = 4.29e9 combinations) with homogeneous CRC32C delta and
+ *       validation oracle callback (ported from bahira/xeno core/xeno_crc32c_heal.h).
+ * - Fails cleanly (-1 / -2) if corruption exceeds recoverable bound.
  */
 #ifndef XENO_VIDEO_LAZARUS_H
 #define XENO_VIDEO_LAZARUS_H
@@ -224,6 +226,9 @@ static inline int xvl_heal_at(
     if (!tile || !hdr || !offsets || hdr->magic != XVL_MAGIC || k == 0 || k > 4) return -1;
     for (size_t i = 0; i < k; i++) {
         if (offsets[i] >= hdr->tile_len) return -1;
+        for (size_t j = i + 1u; j < k; j++) {
+            if (offsets[i] == offsets[j]) return -1;
+        }
     }
     uint32_t cur = xvl_crc32c(tile, hdr->tile_len);
     uint32_t target = cur ^ hdr->crc32c;
@@ -233,7 +238,6 @@ static inline int xvl_heal_at(
     uint32_t col_val[32];
     uint32_t mat[32];
     for (size_t i = 0; i < k; i++) {
-        if (offsets[i] >= hdr->tile_len) return -1;
         size_t tail_zeros = hdr->tile_len - 1u - offsets[i];
         for (int b = 0; b < 8; b++) {
             uint32_t d = xvl_crc_delta_byte((uint8_t)(1u << b));
@@ -279,6 +283,165 @@ static inline int xvl_heal_at(
     }
     if (check != target || xvl_crc32c(tile, hdr->tile_len) != hdr->crc32c) return -1;
     return 0;
+}
+
+#define XVL_MITM_MAX_CANDS 256u
+#define XVL_MITM_HASH_BUCKETS 131072u /* power of 2 >= 2 * 65536 */
+
+typedef int (*xvl_oracle_fn)(const uint8_t *tile, size_t len, void *ctx);
+
+/*
+ * Return required caller-supplied scratch buffer size in bytes for
+ * xvl_mitm_4holes_scratch() with M candidates per hole and hole lengths.
+ * Returns 0 on invalid parameters.
+ */
+static inline size_t xvl_mitm_4holes_scratch_bytes(size_t M, const size_t hole_len[4]) {
+    if (M == 0u || M > XVL_MITM_MAX_CANDS || !hole_len) return 0u;
+    size_t n_pairs = M * M;
+    size_t need = XVL_MITM_HASH_BUCKETS * sizeof(uint32_t);
+    need += n_pairs * sizeof(uint32_t); /* keys */
+    need += n_pairs * sizeof(uint32_t); /* next */
+    need += n_pairs * sizeof(uint16_t); /* pair_id */
+    for (int h = 0; h < 4; h++) {
+        if (hole_len[h] == 0u) return 0u;
+        need += hole_len[h];
+    }
+    /* Pad for uint32_t alignment of arrays */
+    return need + 16u;
+}
+
+/*
+ * Freestanding zero-alloc Meet-in-the-Middle recovery of 4 candidate-indexed
+ * non-overlapping holes (M <= 256 candidates per hole -> up to 256^4 = 4.29e9
+ * combinations) matching hdr->crc32c and validated by oracle callback.
+ *
+ * Returns:
+ *   0  on success (tile updated in place, out_choice[0..3] populated)
+ *  -1  invalid arguments or insufficient scratch_cap
+ *  -2  no candidate quadruplet matched CRC32C + oracle (tile left untouched)
+ */
+static inline int xvl_mitm_4holes_scratch(
+    uint8_t *tile,
+    const xvl_header_t *hdr,
+    const size_t hole_off[4],
+    const size_t hole_len[4],
+    const uint8_t *const *cands[4],
+    size_t M,
+    xvl_oracle_fn oracle,
+    void *oracle_ctx,
+    size_t out_choice[4],
+    void *scratch,
+    size_t scratch_cap
+) {
+    if (!tile || !hdr || hdr->magic != XVL_MAGIC || hdr->tile_len == 0u) return -1;
+    if (!hole_off || !hole_len || !cands || !oracle || !out_choice || !scratch) return -1;
+    if (M == 0u || M > XVL_MITM_MAX_CANDS) return -1;
+
+    size_t len = (size_t)hdr->tile_len;
+    size_t need = xvl_mitm_4holes_scratch_bytes(M, hole_len);
+    if (need == 0u || scratch_cap < need) return -1;
+
+    for (int h = 0; h < 4; h++) {
+        if (!cands[h] || hole_len[h] == 0u || hole_off[h] > len || hole_len[h] > len - hole_off[h]) {
+            return -1;
+        }
+        for (size_t r = 0; r < M; r++) {
+            if (!cands[h][r]) return -1;
+        }
+        for (int g = h + 1; g < 4; g++) {
+            size_t a0 = hole_off[h], a1 = hole_off[h] + hole_len[h];
+            size_t b0 = hole_off[g], b1 = hole_off[g] + hole_len[g];
+            if (a0 < b1 && b0 < a1) return -1; /* overlapping holes */
+        }
+    }
+
+    /* Partition aligned caller-supplied scratch buffer (zero heap alloc). */
+    size_t n_pairs = M * M;
+    uintptr_t addr = (uintptr_t)scratch;
+    addr = (addr + 3u) & ~(uintptr_t)3u;
+    uint32_t *buckets = (uint32_t *)addr;
+    addr += XVL_MITM_HASH_BUCKETS * sizeof(uint32_t);
+    uint32_t *keys = (uint32_t *)addr;
+    addr += n_pairs * sizeof(uint32_t);
+    uint32_t *next = (uint32_t *)addr;
+    addr += n_pairs * sizeof(uint32_t);
+    uint16_t *pair_id = (uint16_t *)addr;
+    addr += n_pairs * sizeof(uint16_t);
+    uint8_t *saved_ptr = (uint8_t *)addr;
+    uint8_t *saved[4];
+    for (int h = 0; h < 4; h++) {
+        saved[h] = saved_ptr;
+        saved_ptr += hole_len[h];
+        memcpy(saved[h], tile + hole_off[h], hole_len[h]);
+    }
+
+    uint32_t base_crc = xvl_crc32c(tile, len);
+    uint32_t target_delta = base_crc ^ hdr->crc32c;
+
+    /* Precompute 4*M homogeneous CRC32C deltas using O(log d) GF(2) mat pow. */
+    uint32_t d[4][XVL_MITM_MAX_CANDS];
+    for (int h = 0; h < 4; h++) {
+        size_t suffix = len - (hole_off[h] + hole_len[h]);
+        uint32_t mat[32];
+        xvl_gf2_mat_zero_step(mat);
+        size_t p = suffix;
+        uint32_t acc[32];
+        for (int i = 0; i < 32; i++) acc[i] = 1u << i;
+        while (p) {
+            if (p & 1u) xvl_gf2_mat_mul(acc, mat, acc);
+            p >>= 1;
+            if (p) xvl_gf2_mat_mul(mat, mat, mat);
+        }
+        for (size_t r = 0; r < M; r++) {
+            uint32_t s = 0u;
+            for (size_t t = 0; t < hole_len[h]; t++) {
+                uint8_t diff = (uint8_t)(tile[hole_off[h] + t] ^ cands[h][r][t]);
+                s = xvl_crc_step_zero(s ^ (uint32_t)diff);
+            }
+            d[h][r] = xvl_gf2_mul_vec(acc, s);
+        }
+    }
+
+    memset(buckets, 0xFF, XVL_MITM_HASH_BUCKETS * sizeof(uint32_t));
+    size_t idx = 0u;
+    for (size_t r0 = 0; r0 < M; r0++) {
+        for (size_t r1 = 0; r1 < M; r1++) {
+            uint32_t k = d[0][r0] ^ d[1][r1];
+            uint32_t b = (k * 2654435761u) & (XVL_MITM_HASH_BUCKETS - 1u);
+            keys[idx] = k;
+            pair_id[idx] = (uint16_t)((r0 << 8) | r1);
+            next[idx] = buckets[b];
+            buckets[b] = (uint32_t)idx;
+            idx++;
+        }
+    }
+
+    for (size_t r2 = 0; r2 < M; r2++) {
+        for (size_t r3 = 0; r3 < M; r3++) {
+            uint32_t want = target_delta ^ d[2][r2] ^ d[3][r3];
+            uint32_t b = (want * 2654435761u) & (XVL_MITM_HASH_BUCKETS - 1u);
+            for (uint32_t node = buckets[b]; node != 0xFFFFFFFFu; node = next[node]) {
+                if (keys[node] != want) continue;
+                size_t r0 = (size_t)(pair_id[node] >> 8);
+                size_t r1 = (size_t)(pair_id[node] & 0xFFu);
+                memcpy(tile + hole_off[0], cands[0][r0], hole_len[0]);
+                memcpy(tile + hole_off[1], cands[1][r1], hole_len[1]);
+                memcpy(tile + hole_off[2], cands[2][r2], hole_len[2]);
+                memcpy(tile + hole_off[3], cands[3][r3], hole_len[3]);
+                if (xvl_crc32c(tile, len) == hdr->crc32c && oracle(tile, len, oracle_ctx)) {
+                    out_choice[0] = r0;
+                    out_choice[1] = r1;
+                    out_choice[2] = r2;
+                    out_choice[3] = r3;
+                    return 0;
+                }
+                for (int h = 0; h < 4; h++) {
+                    memcpy(tile + hole_off[h], saved[h], hole_len[h]);
+                }
+            }
+        }
+    }
+    return -2;
 }
 
 #ifdef __cplusplus

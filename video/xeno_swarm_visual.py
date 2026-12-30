@@ -55,7 +55,10 @@ XSV1_HDR = struct.Struct("<4sHHIIII32s")
 XVL_HDR = struct.Struct("<III")
 XVL_MAGIC = 0x314C5658
 
-FRAME_TYPE_NAMES = {0: "I", 1: "P", 2: "raw", 3: "skip", 4: "P4", 5: "I-LZ", 6: "P-LZ"}
+FRAME_TYPE_NAMES = {
+    0: "I", 1: "P", 2: "raw", 3: "skip", 4: "P4",
+    5: "I-LZ", 6: "P-LZ", 7: "I-LZT", 8: "P-LZT",
+}
 XL_ARENA_SLOTS = 16
 
 _HELPER_C_SOURCE = r'''
@@ -228,22 +231,35 @@ def _compile_native_libs(
     xeno_tests_dir: Optional[Path] = None,
 ) -> Tuple[Path, Path]:
     out_dir = _ensure_outside_repo(cache_dir or DEFAULT_CACHE_DIR)
-    xeno_inc = Path(xeno_tests_dir) if xeno_tests_dir else DEFAULT_XENO_TESTS_DIR
+    if xeno_tests_dir:
+        xeno_inc = Path(xeno_tests_dir)
+    elif (VIDEO_DIR / "xeno_full_suite.c").is_file():
+        xeno_inc = VIDEO_DIR
+    else:
+        xeno_inc = DEFAULT_XENO_TESTS_DIR
     xv_src = VIDEO_DIR / "xeno_video.c"
+    xt11_hdr = VIDEO_DIR / "xeno_tans11.h"
     xvl_hdr = VIDEO_DIR / "xeno_video_lazarus.h"
 
     xv_so = out_dir / "libxeno_video.so"
     helper_c = out_dir / "xsv_lazarus_helper.c"
     helper_so = out_dir / "libxsv_lazarus_helper.so"
 
-    if not xv_so.exists() or xv_so.stat().st_mtime < xv_src.stat().st_mtime:
+    xv_deps = [xv_src]
+    if xt11_hdr.is_file():
+        xv_deps.append(xt11_hdr)
+    if (xeno_inc / "xeno_full_suite.c").is_file():
+        xv_deps.append(xeno_inc / "xeno_full_suite.c")
+    xv_latest_mtime = max(p.stat().st_mtime for p in xv_deps)
+
+    if not xv_so.exists() or xv_so.stat().st_mtime < xv_latest_mtime:
         if not (xeno_inc / "xeno_full_suite.c").is_file():
             raise FileNotFoundError(
                 f"Missing xeno_full_suite.c in {xeno_inc}; pass xeno_tests_dir explicitly."
             )
         cmd = [
-            "gcc", "-O3", "-mavx2", "-mbmi2", "-mfma", "-shared", "-fPIC",
-            str(xv_src), "-I", str(xeno_inc), "-o", str(xv_so), "-lm",
+            "gcc", "-std=gnu99", "-O3", "-mavx2", "-mbmi2", "-mfma", "-shared", "-fPIC",
+            str(xv_src), "-I", str(VIDEO_DIR), "-I", str(xeno_inc), "-o", str(xv_so), "-lm",
         ]
         subprocess.run(cmd, check=True)
 

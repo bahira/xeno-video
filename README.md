@@ -2,7 +2,7 @@
 
 # `xeno-video`
 
-**Bit-Exact Lossless Screen-Capture Codec (`.xv v2` `I-LZ`/`P-LZ`, `XSV1 v2`, `XVL1` SSE4.2 GF(2) Self-Healing & Optional `NVENC`)**
+**Bit-Exact Lossless Screen-Capture Codec (`.xv v2` `I-LZ`/`P-LZ`/`I-LZT`/`P-LZT`, `XSV1 v2`, `XVL1` SSE4.2 GF(2)+MITM Self-Healing & Optional `NVENC`)**
 
 [![CI](https://github.com/bahira/xeno-video/actions/workflows/ci.yml/badge.svg)](https://github.com/bahira/xeno-video/actions/workflows/ci.yml)
 [![Shift-Left](https://github.com/bahira/xeno-video/actions/workflows/shift-left.yml/badge.svg)](https://github.com/bahira/xeno-video/actions/workflows/shift-left.yml)
@@ -16,16 +16,16 @@
 
 ---
 
-A lossless screen-video codec (reentrant C99 core + zero-dependency Python player/verifier) built for desktop content: flat regions, text, repeated UI, and cursor motion. Every decoded frame is bit-exact against the source (`memcmp == 0`, `PSNR = ∞ dB`).
+A lossless screen-video codec (reentrant C99 core + Python player/verifier) built for desktop content: flat regions, text, repeated UI, and cursor motion. Every decoded frame is bit-exact against the source (`memcmp == 0`, `PSNR = ∞ dB`).
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    RGB["Raw RGB24 Frame<br/>(Desktop / UI / Swarm Capture)"] --> CTX["xv_ctx (reentrant C99)<br/>.xv v2: 5=I-LZ · 6=P-LZ · Mode 3 tANS"]
+    RGB["Raw RGB24 Frame<br/>(Desktop / UI / Swarm Capture)"] --> CTX["xv_ctx (reentrant C99 + M3 #53 guards)<br/>.xv v2: 5/6=LZ77 · 7/8=LZ77+tANS-11 · Mode 3 tANS-10"]
     RGB -.->|"optional GB10 side path"| NV["video/xeno_nvenc.{c,h}<br/>H.264 High 4:4:4 lossless / NV12"]
-    CTX --> XV["Canonical .xv / .xv2 Stream<br/>51.53 MiB/s enc · 139.58 MiB/s dec"]
-    XV --> XVL["XVL1 Tile Seal<br/>SSE4.2 CRC32C (6,783.2 MiB/s)<br/>GF(2) 4-byte heal · PSNR = ∞"]
+    CTX --> XV["Canonical .xv / .xv2 Stream<br/>0.03% synth UI · 1.57% PIL UI intra (3.76× < PNG)"]
+    XV --> XVL["XVL1 Tile Seal<br/>SSE4.2 CRC32C · GF(2) 4B heal<br/>+ freestanding MITM 4-hole oracle"]
     XVL --> XSV["XSV1 v2 Container<br/>+ XVMSwarmVisualArena (XVM v5)"]
 ```
 
@@ -35,7 +35,7 @@ flowchart LR
 
 - Real `demo` stream in parent project: `demo.xv -> 150 frames, 0 differences vs demo.mp4 OK`.
 - Original screen capture: **`3.60%` of raw at `45 fps` encode**, vs `FFV1` `16.2%` and `utvideo` `26.6%` (~`4.5×` smaller than `FFV1`, bit-exact). Camera footage is `35.9%` (`x264rgb` wins on pans).
-- Idle re-measure (2026-12-18) on committed `data/screen.mp4` (`640×480`, 90 frames, DLL rebuilt from `xeno_video.c`):
+- Idle re-measure (2026-12-18) on committed `data/screen.mp4` (`640×480`, 90 frames, DLL rebuilt from `video/xeno_video.c`):
   - `90 trames en 1.57 s -> 57.2 fps moyenne, 9.17% du brut (encode + decode + verify)`
   - `90 trames en 0.93 s -> 96.6 fps moyenne (encode + decode, --no-verify)`
   - `90 trames en 0.91 s -> 98.8 fps moyenne (--no-verify --keyint 300)`
@@ -43,31 +43,35 @@ flowchart LR
 
 *(Historical Windows MinGW gcc 15.2 / Python 3.10 / cv2 4.12 run note: `~14-22 fps` at `9.17%` of raw; earlier `24.8 fps` was measured under load.)*
 
-### 2. S6 `XENO-VIDEO-LAZARUS` (`2026-12-21`)
+### 2. S6 `XENO-VIDEO-LAZARUS` (`2026-12-21` .. `2026-12-30`)
 
-Clean-room CRC32C GF(2) tile self-healing header (`video/xeno_video_lazarus.h`, CI-tested with GCC `-O3 -Wall -Wextra -Werror` and `-fsanitize=address,undefined`):
+Clean-room CRC32C GF(2) tile self-healing header ([`video/xeno_video_lazarus.h`](video/xeno_video_lazarus.h)), CI-tested with GCC `-O3 -Wall -Wextra -Werror`, strict `-fsanitize=address,undefined -fno-sanitize-recover=all`, and `-DXVL_TEST_WRAP_ALLOC` (`hot_path_heap_allocs == 0`):
 
-| Operation (`64 KiB` tile) | Measured | Notes |
+- **`xvl_inspect_header()`**: streaming zero-alloc `XVL1` header parser.
+- **`xvl_heal_at()`**: exact GF(2)³² recovery for `k <= 4` **distinct** known offsets (duplicate-offset guard ported from `bahira/xeno` `core/xeno_crc32c_heal.h`).
+- **`xvl_mitm_4holes_scratch()`**: freestanding zero-alloc Meet-in-the-Middle recovery over 4 candidate-indexed multi-byte holes (`M <= 256` candidates/hole → up to `256⁴ = 4.29e9` combinations) using homogeneous CRC32C delta + validation oracle callback (verified at `M=64`, `16.7M` combinations, `hot_path_heap_allocs == 0`, oracle rejection leaves tile untouched).
+
+| Operation (`64 KiB` tile) | `2026-12-21` baseline | CI `63f4770` (`ubuntu-latest`) |
 | :--- | :--- | :--- |
-| Seal (SSE4.2 + compile-time table) | **`0.009 ms` (`6783.2 MiB/s`)** | ~`100×` faster than `0.926–1.229 ms` baseline |
-| Heal 4 scattered bytes | **`0.290 ms`** (`ASan/UBSan`: `0.804 ms`) | `memcmp == 0`, **`PSNR = ∞ dB`** (down from `2.460–3.915 ms`) |
-| Heal 4-byte burst | **`0.311 ms`** (`ASan/UBSan`: `0.911 ms`) | `memcmp == 0`, **`PSNR = ∞ dB`** (down from `2.009–2.514 ms`) |
+| Seal (SSE4.2 + compile-time table) | `0.009 ms` (`6783.2 MiB/s`) | **`0.007 ms` (`9273.0 MiB/s`)** |
+| Heal 4 scattered bytes | `0.290 ms` | **`0.098 ms`** (`memcmp == 0`, `PSNR = ∞`) |
+| Heal 4-byte burst | `0.311 ms` | **`0.111 ms`** (`memcmp == 0`, `PSNR = ∞`) |
 
-### 3. Swarm Visual Context Protocol (`.xv v2` + `.xsv1` + `XVM v5`/`v3`, `2026-12-25`)
+### 3. `.xv v2` (`I-LZ`/`P-LZ` + `I-LZT`/`P-LZT` `tANS-11`) & Swarm Visual (`2026-12-30`)
 
-Zero-NumPy/zero-OpenCV multi-agent visual context tooling plus reentrant `.xv v2` (`xv_ctx` + pure-C99 SubGreen/MED/LZ77 frame types `5=I-LZ` / `6=P-LZ`, zero external deps; `tests/test_swarm_visual.py` **`4/4 PASS`**, `evict_backend == "xl-c99"`).
+Pure ISO C99 **zero-aware 5-lane GPR-only `tANS-11`** entropy stage ([`video/xeno_tans11.h`](video/xeno_tans11.h), zero AVX2/BMI2/FPU/stdlib, exact arbitrary tail handling for any `N >= 1`, fail-closed state & length validation) adapted from `bahira/xeno` (`core/bf16/xeno_tans11_storage.c`) and `bahira/xeno-zcomp` (`xt_tans.h`) on top of LZ77 (`7=I-LZT`, `8=P-LZT`). Auto-selected by `xv_encode_frame_v2_ctx()` only when strictly smaller than Mode 3 and LZ77-only.
 
-Synthetic UI test (`video/test_xv_v2.c`, `-O3` + ASan/UBSan): `I-LZ` **`3.96×` smaller** (`3719 → 940 B`), `P-LZ` **`6.62×` smaller** (`6235 → 942 B`).
+Same-VM A/B benchmark (`2026-12-30`, GCC 13.3 `-O3 -mavx2 -mbmi2 -mfma`, `memcmp == 0`):
 
-Real browser benchmark (`video/bench_swarm_visual.py`, `44` real `1280×720` frames, `116.02 MiB` raw, `2026-12-25T09:37:05Z`):
-
-| Codec / Container | Enc MiB/s | Dec MiB/s | Size (% raw) | Exactness |
+| Test / Workload | v1 Mode 3 (`tANS-10`) | v2 LZ-only (`types 5/6`) | **v2 + `tANS-11` (`types 7/8`)** | Notes |
 | :--- | ---: | ---: | ---: | :--- |
-| **`XENO .xv v2 (LZ+tANS)`** | **`51.53`** | **`139.58`** | `21,918,829 B` (**`18.02%`**, `5.55×`) | `PSNR = inf` (`1.57×` smaller on `studio_hub`: `7.31%` vs `11.46%` v1) |
-| **`XSV1 v2 (.xv2 + XVL1)`** | **`42.81`** (`+73.5%` vs v1) | **`103.77`** (`+74.7%` vs v1) | `21,919,581 B` (**`18.02%`**) | `exact=True` (v1 was `24.67` / `59.40 MiB/s`) |
-| `Anim WebP (lossless)` | `3.19` | — | **`5.04%`** | `exact=True`, `PSNR = inf` (`.xv v2` is `16.2×` faster encode) |
-| `PNG lvl=6` | `25.82` | — | `9.03%` | `exact=True` (`.xv v2` is `2.0×` faster encode) |
-| `Anim GIF` | — | — | `4.67%` | **Lossy**: alters `12.94%` of pixels (`41.15 dB`, preview-only) |
+| `video/test_xv_v2.c` UI intra (`320×180`) | `3,719 B` (`type 0`) | `940 B` (`3.96×`) | **`357 B` (`type 7`, `10.42×`)** | Bit-exact |
+| `video/test_xv_v2.c` UI P-frame (`320×180`) | `6,235 B` (`type 1`) | `942 B` (`6.62×`) | **`363 B` (`type 8`, `17.18×`)** | Bit-exact |
+| `video/bench_ci.c` (`20× 640×480` UI) | — | `0.14%` (`25,935 B`), `68.33` enc / `161.11` dec MiB/s (`54.59 fps`) | **`0.03%`**, `64.62` enc / **`240.04` dec MiB/s (`57.93 fps`)** | `4.67×` smaller, `+49%` dec |
+| PIL UI Dashboard intra (`640×480`, `921.6 KB`) | `80,656 B` (`8.75%`) | — | **`14,473 B` (`1.57%`)** | **`5.57× < v1`, `3.76× < PNG lvl=6` (`54,456 B`)** |
+| PIL UI Dashboard 10f (`640×480`, `9.216 MB`) | `459,592 B` (`4.99%`) | — | **`58,728 B` (`0.64%`, `1 I-LZT + 9 P-LZT`)** | **`7.83× < v1`** (`PNG lvl=6` intra-only: `566,815 B`) |
+
+*(Previous `2026-12-25` real-browser `44× 1280×720` `bench_swarm_visual.py` baseline before `I-LZT`/`P-LZT`: `.xv v2 (5/6)` `18.02%` at `51.53` enc / `139.58` dec MiB/s, `XSV1 v2` `42.81` / `103.77` MiB/s, `Anim WebP lossless` `5.04%` at `3.19` MiB/s, `PNG lvl=6` `9.03%` at `25.82` MiB/s, `Anim GIF` `4.67%` lossy `41.15 dB`; not yet re-run with Playwright/Chrome after `7/8`.)*
 
 ## NVENC Hardware H.264 Encode (Optional Side Path)
 
@@ -106,26 +110,37 @@ No H.264 decoder ships in this repo: the smoke test checks Annex-B framing
 
 | File | Role |
 | :--- | :--- |
-| `xeno_video.c` | Legacy v1 codec (frames, motion, tANS) |
-| `video/xeno_video.c` | Reentrant `xv_ctx` + `.xv v2` (`5=I-LZ` / `6=P-LZ`, ABI-compatible with v1) |
-| `video/xeno_video_lazarus.h` | `XVL1` SSE4.2 CRC32C + `O(1)` 512-slot blind-1B + GF(2) 4-byte heal |
-| `video/xeno_nvenc.{c,h}` | Optional hardware H.264 NVENC wrapper (lossless High 4:4:4 + NV12) |
-| `tests/test_nvenc_smoke.c` | NVENC Annex-B framing & size smoke test |
-| `video/xeno_swarm_visual.py` | Thread-safe C99 wrapper, `XSV1` v1/v2, `XVMSwarmVisualArena`, preview helper |
-| `video/bench_swarm_visual.py` | 44-frame real browser benchmark suite |
-| `player.py` / `verify_demo.py` | Reference decoder/player & frame-by-frame verifier |
-| `bench_codec.py`, `bench_rivals.py` | Ratio and speed benchmarks |
-| `make_*.py` | Synthetic clip generators |
+| [`video/xeno_video.c`](video/xeno_video.c) | Reentrant `xv_ctx`, v1 ABI (`0-3`), `.xv v2` (`5/6=LZ77`, `7/8=LZ77+tANS-11`), M3 `#53` header validation |
+| [`video/xeno_tans11.h`](video/xeno_tans11.h) | Portable ISO C99 zero-aware 5-lane GPR-only `tANS-11` codec (exact tail, fail-closed) |
+| [`video/xeno_full_suite.c`](video/xeno_full_suite.c) | Bundled Mode 3 (`tANS-10`) engine (AVX2/NEON paths, `memcpy` unaligned UB fixed) |
+| [`video/xeno_video_lazarus.h`](video/xeno_video_lazarus.h) | `XVL1` SSE4.2 CRC32C, `xvl_inspect_header()`, `xvl_heal_at()`, `xvl_mitm_4holes_scratch()` |
+| [`video/verify_integrity.py`](video/verify_integrity.py) | M3 `#53` decoder/plane bounds, `v1`/`v2` round-trips, and bit-flip resilience check |
+| [`video/xeno_nvenc.{c,h}`](video/xeno_nvenc.c) | Optional hardware H.264 NVENC wrapper (lossless High 4:4:4 + NV12) |
+| [`tests/test_nvenc_smoke.c`](tests/test_nvenc_smoke.c) | NVENC Annex-B framing & size smoke test |
+| [`video/xeno_swarm_visual.py`](video/xeno_swarm_visual.py) | Thread-safe C99 wrapper (uses bundled `video/xeno_full_suite.c`), `XSV1` v1/v2, `XVMSwarmVisualArena` |
+| [`video/bench_swarm_visual.py`](video/bench_swarm_visual.py) | 44-frame real browser benchmark suite |
+| [`tests/test_swarm_visual.py`](tests/test_swarm_visual.py) | `XSV1`, Lazarus heal, preview & arena unit tests (`stdlib` + `Pillow`) |
+| [`video/player.py`](video/player.py) / [`video/verify_demo.py`](video/verify_demo.py) | Reference decoder/player (handles type `4`) & frame-by-frame verifier |
+| [`video/bench_ci.c`](video/bench_ci.c), [`video/test_xv_v2.c`](video/test_xv_v2.c), [`video/test_lazarus_hardening.c`](video/test_lazarus_hardening.c) | CI benchmark, v2/`tANS-11`/M3 tests, and zero-alloc Lazarus + MITM-4H hardening |
 
 ## Build & Quickstart
 
 ```bash
-# Legacy v1 DLL (requires ../xeno/tests/xeno_full_suite.c on include path)
-gcc -O3 -mavx2 -mbmi2 -mfma -shared xeno_video.c -I ../xeno/tests -o xeno_video.dll -lm
-python verify_demo.py demo.xv demo.mp4   # requires Python 3 + numpy + OpenCV
+# Pure-C99 v2 + tANS-11 + M3 guards (bundled video/xeno_full_suite.c)
+gcc -std=gnu99 -O3 -mavx2 -mbmi2 -mfma -Wall -Wextra -Werror \
+    -Wno-unused-function -Wno-array-bounds -I video video/test_xv_v2.c -lm -o /tmp/test_xv_v2
+/tmp/test_xv_v2
 
-# Pure-C99 v2 + Swarm Visual tests (zero external deps)
+# Lazarus S6 + MITM-4H zero-alloc hardening
+gcc -std=c99 -O3 -Wall -Wextra -Werror -DXVL_TEST_WRAP_ALLOC \
+    -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc \
+    video/test_lazarus_hardening.c -o /tmp/test_lazarus_hardening
+/tmp/test_lazarus_hardening
+
+# M3 integrity & Swarm Visual tests (Swarm Visual requires Pillow; verify_demo needs numpy + OpenCV)
+python3 video/verify_integrity.py
 python3 -m unittest tests/test_swarm_visual.py -v
+python3 video/verify_demo.py data/screen.xv data/screen.mp4
 ```
 
 `--no-verify` skips per-frame control decode (exactness covered by roundtrip tests); `--realtime` drops source frames to keep target wall-clock fps.
@@ -133,12 +148,13 @@ python3 -m unittest tests/test_swarm_visual.py -v
 ## Honest Limits
 
 - Screen content is the target. On camera footage the ratio is much worse (`35.9%`; `x264rgb` wins on pans).
-- On anti-aliased text frames, pure-C99 LZ77 without a final entropy stage falls back to Mode 3 `tANS`, keeping `WebP lossless`/`PNG` smaller on text-heavy dashboards.
-- `XVL1` GF(2) recovery requires known erased/corrupted byte offsets and caps unique recovery at `k <= 4` bytes per 32-bit CRC32C header (rank-deficient random 4-offset subsets honestly return `-1`).
-- The committed `data/screen.mp4` compresses to `9.17%` of raw, not the `3.60%` of the original unbundled screen capture.
-- Legacy `xeno_video.c` header comment still lists frame types `0-3` while `player.py` handles frame type `4` (85/90 frames in `data/screen.xv`).
+- Real-browser `44× 1280×720` Playwright benchmark (`video/bench_swarm_visual.py`) has not yet been re-run after adding `I-LZT`/`P-LZT` (`types 7/8`); `I-LZT`/`P-LZT` wins are verified on `test_xv_v2.c`, `bench_ci.c`, and PIL UI dashboards (`640×480`).
+- `XVL1` GF(2) recovery (`xvl_heal_at`) requires known distinct byte offsets and caps unique recovery at `k <= 4` bytes per 32-bit CRC32C header (rank-deficient subsets return `-1`). `xvl_mitm_4holes_scratch` requires 4 non-overlapping candidate sets (`M <= 256` each) plus a caller-supplied scratch buffer and oracle callback.
+- The committed `data/screen.mp4` compresses to `9.17%` of raw (legacy v1 `types {0:5, 4:85}`), not the `3.60%` of the original unbundled screen capture.
+- `video/xeno_swarm_visual.py` and `tests/test_swarm_visual.py` require `Pillow` (`PIL`); the `xl-c99` eviction backend is optional and only loads when the sibling `../xeno-lang` repo is present.
+- `video/xeno_full_suite.c` still guards x86 AVX2 paths with `#if defined(__x86_64__)` rather than `&& defined(__AVX2__)`, so x86 builds currently require `-mavx2 -mbmi2 -mfma`.
+- `tans10_compress`/`tans10_decompress` in `video/xeno_full_suite.c` assume `N % 8 == 0` (always padded by `mode3_rgb2d`); `video/xeno_tans11.h` handles arbitrary `N >= 1`.
 - The player is a reference decoder, not a real-time player.
-- Legacy v1 `xeno_video.c` requires `xeno_full_suite.c` from `../xeno/tests` (not bundled here).
 - NVENC side path (`video/xeno_nvenc.{c,h}`): requires `ffnvcodec_nvEncodeAPI.h` n12.0.16.0 (API 12.0), rejects `< 160×120` in lossless 4:4:4 mode, and ships no H.264 decoder (framing/size smoke test only).
 
 ## XENO 20-Site Ecosystem Observatory

@@ -11,6 +11,15 @@
         "-Wextra",
         "-Werror"
       ]
+    },
+    {
+      "file": "video/test_lazarus_hardening.c",
+      "flags": [
+        "-std=c99",
+        "-Wall",
+        "-Wextra",
+        "-Werror"
+      ]
     }
   ]
 }
