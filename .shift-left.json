@@ -20,6 +20,17 @@
         "-Wextra",
         "-Werror"
       ]
+    },
+    {
+      "file": "video/xeno_video_cli.c",
+      "flags": [
+        "-std=c99",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-I",
+        "video"
+      ]
     }
   ]
 }

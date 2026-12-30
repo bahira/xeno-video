@@ -408,50 +408,88 @@ XV_EXPORT int xv_encode_frame_v2_ctx(xv_ctx *ctx, const uint8_t *rgb, int w, int
                                      const uint8_t *prev, uint8_t *out, int cap) {
     size_t raw = 0u;
     if (!ctx || !rgb || !out || cap <= 0 || !xv_raw_bytes_checked(w, h, &raw)) return -1;
-    int best_n = xv_encode_frame_ctx(ctx, rgb, w, h, prev, out, cap);
-    if (best_n < 0 || out[0] == 3) return best_n;
+    if ((size_t)cap < 5u + raw + 64u) return -1;
 
-    const uint8_t *src = prev ? ctx->delta : rgb;
-    if (!xv_grow(&ctx->res, &ctx->res_cap, raw)) return best_n;
-    size_t alt_cap = raw + 128u;
-    if (!xv_grow(&ctx->alt, &ctx->alt_cap, alt_cap)) return best_n;
-
-    xv_subgreen_med_fwd(src, (uint32_t)w, (uint32_t)h, ctx->res);
-    size_t lz_n = xv_lz_compress(ctx->res, raw, ctx->alt + 12u, alt_cap - 12u, ctx->ht);
-    if (lz_n > 0u) {
-        if ((17u + lz_n) < (size_t)best_n && (17u + lz_n) <= (size_t)cap) {
-            uint32_t psz = (uint32_t)(12u + lz_n);
-            out[0] = prev ? 6 : 5;
-            put32(out + 1, psz);
-            put32(out + 5, (uint32_t)w);
-            put32(out + 9, (uint32_t)h);
-            put32(out + 13, (uint32_t)lz_n);
-            memcpy(out + 17, ctx->alt + 12u, lz_n);
-            best_n = (int)(17u + lz_n);
+    const uint8_t *src = rgb;
+    if (prev) {
+        if (!xv_grow(&ctx->delta, &ctx->delta_cap, raw)) return -1;
+        uint8_t nz = 0;
+        for (size_t i = 0; i < raw; i++) {
+            uint8_t d = (uint8_t)(rgb[i] - prev[i]);
+            ctx->delta[i] = d;
+            nz |= d;
         }
-        /* Optional zero-aware 5-lane GPR-only tANS-11 entropy stage (types 7/8). */
-        if (lz_n <= raw + 128u &&
-            xv_grow(&ctx->tans_buf, &ctx->tans_buf_cap, lz_n + 1024u) &&
-            xv_grow(&ctx->tans_rev, &ctx->tans_rev_cap, lz_n * 2u + 64u)) {
-            size_t t_len = xt11_compress(
-                ctx->alt + 12u, lz_n,
-                ctx->tans_buf, ctx->tans_buf_cap,
-                ctx->tans_rev, ctx->tans_rev_cap
-            );
-            if (t_len > 0u && (21u + t_len) < (size_t)best_n && (21u + t_len) <= (size_t)cap) {
-                uint32_t psz = (uint32_t)(16u + t_len);
-                out[0] = prev ? 8 : 7;
-                put32(out + 1, psz);
-                put32(out + 5, (uint32_t)w);
-                put32(out + 9, (uint32_t)h);
-                put32(out + 13, (uint32_t)lz_n);
-                put32(out + 17, (uint32_t)t_len);
-                memcpy(out + 21, ctx->tans_buf, t_len);
-                best_n = (int)(21u + t_len);
+        if (!nz) { out[0] = 3; put32(out + 1, 0); return 5; }
+        src = ctx->delta;
+    }
+
+    int best_n = -1;
+    if (xv_grow(&ctx->res, &ctx->res_cap, raw)) {
+        size_t alt_cap = raw + 128u;
+        if (xv_grow(&ctx->alt, &ctx->alt_cap, alt_cap)) {
+            xv_subgreen_med_fwd(src, (uint32_t)w, (uint32_t)h, ctx->res);
+            size_t lz_n = xv_lz_compress(ctx->res, raw, ctx->alt + 12u, alt_cap - 12u, ctx->ht);
+            if (lz_n > 0u) {
+                if ((17u + lz_n) < (5u + raw) && (17u + lz_n) <= (size_t)cap) {
+                    uint32_t psz = (uint32_t)(12u + lz_n);
+                    out[0] = prev ? 6 : 5;
+                    put32(out + 1, psz);
+                    put32(out + 5, (uint32_t)w);
+                    put32(out + 9, (uint32_t)h);
+                    put32(out + 13, (uint32_t)lz_n);
+                    memcpy(out + 17, ctx->alt + 12u, lz_n);
+                    best_n = (int)(17u + lz_n);
+                }
+                /* Zero-aware 5-lane GPR-only tANS-11 entropy stage (types 7/8). */
+                if (lz_n <= raw + 128u &&
+                    xv_grow(&ctx->tans_buf, &ctx->tans_buf_cap, lz_n + 1024u) &&
+                    xv_grow(&ctx->tans_rev, &ctx->tans_rev_cap, lz_n * 2u + 64u)) {
+                    size_t t_len = xt11_compress(
+                        ctx->alt + 12u, lz_n,
+                        ctx->tans_buf, ctx->tans_buf_cap,
+                        ctx->tans_rev, ctx->tans_rev_cap
+                    );
+                    size_t cand_n = 21u + t_len;
+                    if (t_len > 0u && cand_n <= (size_t)cap &&
+                        (best_n < 0 ? cand_n < (5u + raw) : cand_n < (size_t)best_n)) {
+                        uint32_t psz = (uint32_t)(16u + t_len);
+                        out[0] = prev ? 8 : 7;
+                        put32(out + 1, psz);
+                        put32(out + 5, (uint32_t)w);
+                        put32(out + 9, (uint32_t)h);
+                        put32(out + 13, (uint32_t)lz_n);
+                        put32(out + 17, (uint32_t)t_len);
+                        memcpy(out + 21, ctx->tans_buf, t_len);
+                        best_n = (int)cand_n;
+                    }
+                }
             }
         }
     }
-    return best_n;
+
+    /* Fast-path: skip expensive Mode 3 tANS-10 pass if LZ77/tANS-11 already <= 3.125% raw. */
+    if (best_n > 0 && (size_t)best_n <= raw / 32u) {
+        return best_n;
+    }
+
+    size_t npix = (size_t)w * (size_t)h, pad_n = (npix + 7u) & ~7ULL;
+    if (!xv_grow(&ctx->work, &ctx->work_cap, pad_n * 7u + 65536u)) {
+        if (best_n > 0) return best_n;
+        out[0] = 2; put32(out + 1, (uint32_t)raw); memcpy(out + 5, rgb, raw);
+        return (int)(5u + raw);
+    }
+    if (xv_grow(&ctx->alt, &ctx->alt_cap, raw * 2u + 4096u)) {
+        size_t csz = encode_mode3_rgb2d(src, (uint32_t)w, (uint32_t)h, ctx->alt, ctx->work);
+        if (csz > 0u && csz < raw && (best_n < 0 || (5u + csz) < (size_t)best_n)) {
+            out[0] = prev ? 1 : 0;
+            put32(out + 1, (uint32_t)csz);
+            memcpy(out + 5, ctx->alt, csz);
+            return (int)(5u + csz);
+        }
+    }
+    if (best_n > 0) return best_n;
+    out[0] = 2; put32(out + 1, (uint32_t)raw); memcpy(out + 5, rgb, raw);
+    return (int)(5u + raw);
 }
 
 XV_EXPORT int xv_decode_frame_ctx(xv_ctx *ctx, const uint8_t *in, int len, int w, int h,

@@ -9,16 +9,22 @@
 #include <string.h>
 #include <time.h>
 #include <math.h>
-#if defined(__x86_64__)
+#if defined(__x86_64__) && defined(__AVX2__) && defined(__BMI2__)
 #include <immintrin.h>
+#define XENO_HAVE_AVX2_BMI2 1
 #else
+#define XENO_HAVE_AVX2_BMI2 0
+#if defined(__aarch64__)
 #include <arm_neon.h>
+#endif
 #include <strings.h>
 typedef struct { uint8_t b[32]; } __m256i;
 typedef struct { float f[8]; } __m256;
 static inline uint64_t _bzhi_u64(uint64_t a, unsigned int start){ unsigned int b = start & 63u; return (b==0)?0u:(a & ((1ULL<<b)-1ULL)); }
 #endif
+#if defined(_OPENMP)
 #include <omp.h>
+#endif
 
 static double now_sec(void) {
     struct timespec ts;
@@ -602,7 +608,7 @@ static inline void build_tans11_dec(const uint16_t norm[256], uint32_t dec_table
     }
 }
 
-#if defined(__x86_64__)
+#if XENO_HAVE_AVX2_BMI2
 static void avx2_split_bf16(const uint16_t *restrict w, uint8_t *restrict exp_out, uint8_t *restrict sm_out, size_t n) {
     const __m256i mff=_mm256_set1_epi16(0x00FF), m80=_mm256_set1_epi16(0x0080), m7f=_mm256_set1_epi16(0x007F);
     for(size_t i=0;i+32<=n;i+=32){
@@ -708,7 +714,7 @@ static inline void decode_subtile_v6_8lanes(const uint8_t *restrict in_buf, uint
 typedef struct { uint8_t lut16[16]; uint32_t n_exc, exc_off, total_bytes; } __attribute__((packed)) XenoV7Hdr;
 typedef struct { uint16_t idx; uint8_t exp_val; } __attribute__((packed)) XenoV7Exc;
 
-#if defined(__x86_64__)
+#if XENO_HAVE_AVX2_BMI2
 static size_t encode_v7_block_avx2(const uint16_t *restrict w, uint8_t *restrict out, const uint8_t lut16[16], const __m256i v_lut[15]) {
     XenoV7Hdr *hdr=(XenoV7Hdr*)out; memcpy(hdr->lut16, lut16, 16);
     uint8_t *nib_out=out+sizeof(XenoV7Hdr), *sm_out=nib_out+(BLK_ELEMS/2);
@@ -810,7 +816,7 @@ static inline float hsum256_ps(__m256 v) { (void)v; return 0.0f; } /* x86 only; 
 
 static inline float bf16_to_f32(uint16_t b) { uint32_t u=(uint32_t)b<<16; float f; memcpy(&f,&u,4); return f; }
 
-#if defined(__x86_64__)
+#if XENO_HAVE_AVX2_BMI2
 static void fused_gemv_v7_block(const uint8_t *restrict in, const float *restrict x, uint32_t cols, float *restrict y_rows) {
     const XenoV7Hdr *hdr=(const XenoV7Hdr*)in; const uint8_t *nib_in=in+sizeof(XenoV7Hdr), *sm_in=nib_in+(BLK_ELEMS/2);
     __m256i lut256=_mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i*)hdr->lut16));
