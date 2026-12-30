@@ -148,7 +148,7 @@ No H.264 decoder ships in this repo: the smoke test checks Annex-B framing
 | [`video/xeno_nvenc.{c,h}`](video/xeno_nvenc.c) / [`tests/test_nvenc_smoke.c`](tests/test_nvenc_smoke.c) | Optional hardware H.264 NVENC wrapper + Annex-B smoke test |
 | [`video/xeno_swarm_visual.py`](video/xeno_swarm_visual.py) / [`tests/test_swarm_visual.py`](tests/test_swarm_visual.py) | Thread-safe C99 wrapper, `XSV1` v1/v2, `XVMSwarmVisualArena` (`stdlib` + `Pillow`) |
 | [`video/player.py`](video/player.py) / [`video/verify_demo.py`](video/verify_demo.py) | Legacy Windows player (handles type `4`) & OpenCV frame verifier |
-| [`CHANGELOG.md`](CHANGELOG.md) / [`SECURITY.md`](SECURITY.md) | Release notes (`v1.0.0`, `v2.0.0`, `Unreleased`) & threat model |
+| [`CHANGELOG.md`](CHANGELOG.md) / [`SECURITY.md`](SECURITY.md) | Release notes (`v1.0.0`, `v2.0.0`, `v2.1.0`) & threat model |
 
 ## Build & Quickstart
 

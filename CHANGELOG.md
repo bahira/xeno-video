@@ -2,7 +2,7 @@
 
 All notable changes to `xeno-video` are documented in this file.
 
-## [Unreleased]
+## [2.1.0] - 2026-12-30
 
 ### Added
 - **1D vertical scroll prediction (`type 9 = P-SCRL`)** in `video/xeno_video.c` (wire format `[u8 9][u32 psz=20+t_len][u32 w][u32 h][i32 dy][u32 lz_len][u32 t_len][tans11_bytes]`): row-fingerprinted FNV-1a + exact `memcmp` majority vote (`dy` histogram) using lazy `scrl_delta` buffer, probed only when standard `P` exceeds `raw / 64`. Strict decode validation (`prev != NULL`, `0 < |dy| < h`, `t_len + 20 == psz`, `1 <= lz_len <= raw + 128`). Cuts `terminal_10f` from `5.54%` to **`0.81%`** (**`6.84×`**, `15.33× < v1`, `3.12× < PNG lvl=6`, `122.99 ms`).
