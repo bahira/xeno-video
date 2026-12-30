@@ -4,8 +4,10 @@
  * Subcommands:
  *   xeno_video_cli info   <file.xv2>
  *   xeno_video_cli verify <file.xv2>
- *   xeno_video_cli encode <out.xv2> <w> <h> <fps> <keyint> <in.rgb24>
+ *   xeno_video_cli encode <out.xv2> <w> <h> <fps> <keyint> <in.rgb24|->
  *   xeno_video_cli decode <in.xv2> <out.rgb24>
+ *   xeno_video_cli seek   <in.xv2> <frame_idx> <out.rgb24>
+ *   xeno_video_cli diff   <a.xv2> <b.xv2>
  *   xeno_video_cli heal   <in.xv2> <out.xv2> <frame_idx> <off1[,off2[,off3[,off4]]]>
  *   xeno_video_cli selftest
  */
@@ -39,6 +41,13 @@ static int read_exact(FILE *fp, uint8_t *buf, size_t n) {
     return (n == 0u || fread(buf, 1, n, fp) == n) ? 0 : -1;
 }
 
+static int read_frame_eof(FILE *fp, uint8_t *buf, size_t n) {
+    size_t got = fread(buf, 1, n, fp);
+    if (got == n) return 1;      /* full frame read */
+    if (got == 0u && feof(fp)) return 0; /* clean EOF */
+    return -1;                   /* truncated frame or I/O error */
+}
+
 static int cmd_encode(const char *out_path, uint32_t w, uint32_t h, uint32_t fps, uint32_t keyint, const char *in_path) {
     if (w == 0u || h == 0u || w > 16384u || h > 16384u) {
         fprintf(stderr, "invalid dimensions %ux%u\n", w, h);
@@ -51,49 +60,74 @@ static int cmd_encode(const char *out_path, uint32_t w, uint32_t h, uint32_t fps
         return 2;
     }
 
-    FILE *fin = fopen(in_path, "rb");
+    int is_stdin = (strcmp(in_path, "-") == 0);
+    FILE *fin = is_stdin ? stdin : fopen(in_path, "rb");
     if (!fin) { perror(in_path); return 1; }
-    if (fseek(fin, 0, SEEK_END) != 0) { fclose(fin); return 1; }
-    long fsz = ftell(fin);
-    if (fsz <= 0 || ((size_t)fsz % raw) != 0u) {
-        fprintf(stderr, "input size %ld is not a positive multiple of frame size %zu\n", fsz, raw);
-        fclose(fin);
-        return 2;
+
+    uint32_t expected_frames = 0u;
+    if (!is_stdin) {
+        if (fseek(fin, 0, SEEK_END) != 0) { fclose(fin); return 1; }
+        long fsz = ftell(fin);
+        if (fsz <= 0 || ((size_t)fsz % raw) != 0u) {
+            fprintf(stderr, "input size %ld is not a positive multiple of frame size %zu\n", fsz, raw);
+            fclose(fin);
+            return 2;
+        }
+        expected_frames = (uint32_t)((size_t)fsz / raw);
+        rewind(fin);
     }
-    uint32_t n_frames = (uint32_t)((size_t)fsz / raw);
-    rewind(fin);
 
     FILE *fout = fopen(out_path, "wb");
-    if (!fout) { perror(out_path); fclose(fin); return 1; }
+    if (!fout) { perror(out_path); if (!is_stdin) fclose(fin); return 1; }
 
-    xv2_header_t hdr = {w, h, fps, keyint, n_frames};
+    xv2_header_t hdr = {w, h, fps, keyint, expected_frames};
     uint8_t hbuf[XV2_HEADER_BYTES];
     xv2_encode_header(&hdr, hbuf);
     if (fwrite(hbuf, 1, XV2_HEADER_BYTES, fout) != XV2_HEADER_BYTES) {
-        fclose(fin); fclose(fout); return 1;
+        if (!is_stdin) fclose(fin);
+        fclose(fout);
+        return 1;
     }
 
+    uint32_t keys_cap = expected_frames > 0u ? (expected_frames / (keyint ? keyint : 1u) + 2u) : 64u;
     uint8_t *cur = (uint8_t *)malloc(raw);
     uint8_t *prev = (uint8_t *)malloc(raw);
     uint8_t *pkt = (uint8_t *)malloc((size_t)cap);
-    xv2_seek_entry_t *keys = (xv2_seek_entry_t *)malloc((size_t)n_frames * sizeof(xv2_seek_entry_t));
+    xv2_seek_entry_t *keys = (xv2_seek_entry_t *)malloc((size_t)keys_cap * sizeof(xv2_seek_entry_t));
     xv_ctx *ctx = xv_ctx_create();
     if (!cur || !prev || !pkt || !keys || !ctx) {
         free(cur); free(prev); free(pkt); free(keys); xv_ctx_destroy(ctx);
-        fclose(fin); fclose(fout); return 1;
+        if (!is_stdin) fclose(fin);
+        fclose(fout);
+        return 1;
     }
 
+    uint32_t n_frames = 0u;
     uint32_t n_keys = 0u;
     uint64_t offset = XV2_HEADER_BYTES;
     uint64_t total_comp = 0u;
     uint32_t counts[10] = {0};
     int rc = 0;
 
-    for (uint32_t i = 0; i < n_frames; i++) {
-        if (read_exact(fin, cur, raw) != 0) { rc = 1; break; }
-        int is_key = (i == 0u) || (keyint > 0u && (i % keyint) == 0u);
+    for (;;) {
+        if (!is_stdin && n_frames >= expected_frames) break;
+        int rr = read_frame_eof(fin, cur, raw);
+        if (rr == 0) break;
+        if (rr < 0) {
+            fprintf(stderr, "truncated frame %u (expected %zu bytes)\n", n_frames, raw);
+            rc = 2;
+            break;
+        }
+        int is_key = (n_frames == 0u) || (keyint > 0u && (n_frames % keyint) == 0u);
         if (is_key) {
-            keys[n_keys].frame_idx = i;
+            if (n_keys >= keys_cap) {
+                uint32_t ncap = keys_cap * 2u;
+                xv2_seek_entry_t *nk = (xv2_seek_entry_t *)realloc(keys, (size_t)ncap * sizeof(xv2_seek_entry_t));
+                if (!nk) { rc = 1; break; }
+                keys = nk;
+                keys_cap = ncap;
+            }
+            keys[n_keys].frame_idx = n_frames;
             keys[n_keys].offset = offset;
             n_keys++;
         }
@@ -111,10 +145,23 @@ static int cmd_encode(const char *out_path, uint32_t w, uint32_t h, uint32_t fps
         total_comp += (uint64_t)n;
         if (pkt[0] < 10u) counts[pkt[0]]++;
         uint8_t *tmp = prev; prev = cur; cur = tmp;
+        n_frames++;
     }
 
+    if (rc == 0 && n_frames == 0u) {
+        fprintf(stderr, "no frames read from input\n");
+        rc = 2;
+    }
     if (rc == 0) {
         rc = xv2_write_index(fout, offset, keys, n_keys);
+    }
+    if (rc == 0 && is_stdin) {
+        hdr.n_frames = n_frames;
+        xv2_encode_header(&hdr, hbuf);
+        if (fseek(fout, 0, SEEK_SET) != 0 || fwrite(hbuf, 1, XV2_HEADER_BYTES, fout) != XV2_HEADER_BYTES) {
+            fprintf(stderr, "failed to patch XV2 header frame count (output must be seekable)\n");
+            rc = 1;
+        }
     }
     if (rc == 0) {
         double pct = 100.0 * (double)total_comp / (double)((uint64_t)n_frames * raw);
@@ -131,7 +178,8 @@ static int cmd_encode(const char *out_path, uint32_t w, uint32_t h, uint32_t fps
     }
 
     free(cur); free(prev); free(pkt); free(keys); xv_ctx_destroy(ctx);
-    fclose(fin); fclose(fout);
+    if (!is_stdin) fclose(fin);
+    fclose(fout);
     return rc;
 }
 
@@ -301,6 +349,169 @@ static int cmd_heal(const char *in_path, const char *out_path, uint32_t target_i
     return ok;
 }
 
+static int cmd_seek(const char *in_path, uint32_t target_idx, const char *out_path) {
+    FILE *fp = fopen(in_path, "rb");
+    if (!fp) { perror(in_path); return 1; }
+    uint8_t hbuf[XV2_HEADER_BYTES];
+    if (read_exact(fp, hbuf, XV2_HEADER_BYTES) != 0) {
+        fprintf(stderr, "truncated header\n"); fclose(fp); return 1;
+    }
+    xv2_header_t hdr;
+    if (xv2_decode_header(hbuf, &hdr) != 0 || target_idx >= hdr.n_frames) {
+        fprintf(stderr, "invalid XV2 header or frame_idx %u out of range\n", target_idx);
+        fclose(fp); return 2;
+    }
+    xv2_seek_entry_t *keys = NULL;
+    uint32_t n_keys = 0u;
+    xv2_seek_entry_t start = {0u, XV2_HEADER_BYTES};
+    int used_idx = 0;
+    if (xv2_read_index(fp, &keys, &n_keys) > 0 &&
+        xv2_seek_keyframe(keys, n_keys, target_idx, &start) == 0) {
+        used_idx = 1;
+    }
+    free(keys);
+    if (fseek(fp, (long)start.offset, SEEK_SET) != 0) {
+        fclose(fp); return 1;
+    }
+
+    size_t raw = (size_t)hdr.width * (size_t)hdr.height * 3u;
+    uint8_t *cur = (uint8_t *)malloc(raw);
+    uint8_t *prev = (uint8_t *)malloc(raw);
+    xv_ctx *ctx = xv_ctx_create();
+    if (!cur || !prev || !ctx) {
+        free(cur); free(prev); xv_ctx_destroy(ctx); fclose(fp); return 1;
+    }
+
+    int rc = 0;
+    uint8_t last_type = 0u;
+    for (uint32_t i = start.frame_idx; i <= target_idx; i++) {
+        uint8_t xbuf[XVL_HEADER_BYTES];
+        xvl_header_t xh;
+        if (read_exact(fp, xbuf, XVL_HEADER_BYTES) != 0 ||
+            xvl_inspect_header(xbuf, XVL_HEADER_BYTES, &xh) != XVL_INSPECT_OK) {
+            fprintf(stderr, "frame %u: bad XVL1 header\n", i); rc = 1; break;
+        }
+        uint8_t *pkt = (uint8_t *)malloc(xh.tile_len);
+        if (!pkt || read_exact(fp, pkt, xh.tile_len) != 0) {
+            fprintf(stderr, "frame %u: truncated payload\n", i); free(pkt); rc = 1; break;
+        }
+        if (xvl_verify_tile(pkt, &xh) != 0) {
+            fprintf(stderr, "frame %u: CRC32C mismatch\n", i); free(pkt); rc = 1; break;
+        }
+        last_type = pkt[0];
+        int is_intra = (pkt[0] == 0u || pkt[0] == 2u || pkt[0] == 5u || pkt[0] == 7u);
+        if (xv_decode_frame_ctx(ctx, pkt, (int)xh.tile_len, (int)hdr.width, (int)hdr.height,
+                                (i == start.frame_idx || is_intra) ? NULL : prev, cur) != 0) {
+            fprintf(stderr, "frame %u: decode failed (type=%u)\n", i, pkt[0]);
+            free(pkt); rc = 1; break;
+        }
+        free(pkt);
+        if (i < target_idx) {
+            uint8_t *tmp = prev; prev = cur; cur = tmp;
+        }
+    }
+
+    if (rc == 0) {
+        FILE *fout = fopen(out_path, "wb");
+        if (!fout || fwrite(cur, 1, raw, fout) != raw) {
+            if (fout) fclose(fout);
+            perror(out_path);
+            rc = 1;
+        } else {
+            fclose(fout);
+            printf("SEEK PASS frame=%u from_key=%u (%s, type=%s) -> %s (%zu B)\n",
+                   target_idx, start.frame_idx, used_idx ? "IDX1" : "linear",
+                   type_name(last_type), out_path, raw);
+        }
+    }
+    free(cur); free(prev); xv_ctx_destroy(ctx); fclose(fp);
+    return rc;
+}
+
+static int read_next_decoded(FILE *fp, xv_ctx *ctx, const xv2_header_t *hdr, uint32_t idx,
+                             uint8_t *prev, uint8_t *cur) {
+    uint8_t xbuf[XVL_HEADER_BYTES];
+    xvl_header_t xh;
+    if (read_exact(fp, xbuf, XVL_HEADER_BYTES) != 0 ||
+        xvl_inspect_header(xbuf, XVL_HEADER_BYTES, &xh) != XVL_INSPECT_OK) {
+        return -1;
+    }
+    uint8_t *pkt = (uint8_t *)malloc(xh.tile_len);
+    if (!pkt || read_exact(fp, pkt, xh.tile_len) != 0) { free(pkt); return -1; }
+    if (xvl_verify_tile(pkt, &xh) != 0) { free(pkt); return -2; }
+    int is_intra = (pkt[0] == 0u || pkt[0] == 2u || pkt[0] == 5u || pkt[0] == 7u);
+    int rc = xv_decode_frame_ctx(ctx, pkt, (int)xh.tile_len, (int)hdr->width, (int)hdr->height,
+                                 (idx == 0u || is_intra) ? NULL : prev, cur);
+    free(pkt);
+    return rc;
+}
+
+static int cmd_diff(const char *path_a, const char *path_b) {
+    FILE *fa = fopen(path_a, "rb"), *fb = fopen(path_b, "rb");
+    if (!fa || !fb) {
+        if (fa) fclose(fa); else perror(path_a);
+        if (fb) fclose(fb); else perror(path_b);
+        return 1;
+    }
+    uint8_t ha_b[XV2_HEADER_BYTES], hb_b[XV2_HEADER_BYTES];
+    xv2_header_t ha, hb;
+    if (read_exact(fa, ha_b, XV2_HEADER_BYTES) != 0 || read_exact(fb, hb_b, XV2_HEADER_BYTES) != 0 ||
+        xv2_decode_header(ha_b, &ha) != 0 || xv2_decode_header(hb_b, &hb) != 0) {
+        fprintf(stderr, "invalid XV2 header\n"); fclose(fa); fclose(fb); return 1;
+    }
+    if (ha.width != hb.width || ha.height != hb.height || ha.n_frames != hb.n_frames) {
+        printf("DIFF FAIL metadata: %ux%ux%u vs %ux%ux%u\n",
+               ha.width, ha.height, ha.n_frames, hb.width, hb.height, hb.n_frames);
+        fclose(fa); fclose(fb); return 1;
+    }
+    size_t raw = (size_t)ha.width * (size_t)ha.height * 3u;
+    uint8_t *ca = (uint8_t *)malloc(raw), *pa = (uint8_t *)malloc(raw);
+    uint8_t *cb = (uint8_t *)malloc(raw), *pb = (uint8_t *)malloc(raw);
+    xv_ctx *ctxa = xv_ctx_create(), *ctxb = xv_ctx_create();
+    if (!ca || !pa || !cb || !pb || !ctxa || !ctxb) {
+        free(ca); free(pa); free(cb); free(pb); xv_ctx_destroy(ctxa); xv_ctx_destroy(ctxb);
+        fclose(fa); fclose(fb); return 1;
+    }
+    int rc = 0;
+    uint32_t diff_frames = 0u;
+    for (uint32_t i = 0; i < ha.n_frames; i++) {
+        if (read_next_decoded(fa, ctxa, &ha, i, pa, ca) != 0 ||
+            read_next_decoded(fb, ctxb, &hb, i, pb, cb) != 0) {
+            fprintf(stderr, "frame %u: CRC or decode error\n", i); rc = 1; break;
+        }
+        if (memcmp(ca, cb, raw) != 0) {
+            size_t changed_px = 0u;
+            uint32_t x0 = ha.width, y0 = ha.height, x1 = 0u, y1 = 0u;
+            for (uint32_t y = 0; y < ha.height; y++) {
+                for (uint32_t x = 0; x < ha.width; x++) {
+                    size_t o = ((size_t)y * ha.width + x) * 3u;
+                    if (ca[o] != cb[o] || ca[o + 1u] != cb[o + 1u] || ca[o + 2u] != cb[o + 2u]) {
+                        changed_px++;
+                        if (x < x0) x0 = x;
+                        if (y < y0) y0 = y;
+                        if (x > x1) x1 = x;
+                        if (y > y1) y1 = y;
+                    }
+                }
+            }
+            if (diff_frames == 0u) {
+                printf("DIFF MISMATCH frame=%u changed_px=%zu bbox=[%u,%u,%u,%u]\n",
+                       i, changed_px, x0, y0, x1, y1);
+            }
+            diff_frames++;
+        }
+        uint8_t *ta = pa; pa = ca; ca = ta;
+        uint8_t *tb = pb; pb = cb; cb = tb;
+    }
+    free(ca); free(pa); free(cb); free(pb); xv_ctx_destroy(ctxa); xv_ctx_destroy(ctxb);
+    fclose(fa); fclose(fb);
+    if (rc == 0 && diff_frames == 0u) {
+        printf("DIFF PASS: %u/%u frames bit-exact (memcmp=0)\n", ha.n_frames, ha.n_frames);
+        return 0;
+    }
+    return 1;
+}
+
 static int cmd_selftest(void) {
     const uint32_t W = 64u, H = 48u, N = 5u;
     size_t raw = (size_t)W * (size_t)H * 3u;
@@ -322,6 +533,7 @@ static int cmd_selftest(void) {
     const char *f_bad = "/tmp/xv2_cli_st_bad.xv2";
     const char *f_fix = "/tmp/xv2_cli_st_fix.xv2";
     const char *f_out = "/tmp/xv2_cli_st_out.rgb";
+    const char *f_sk  = "/tmp/xv2_cli_st_seek.rgb";
     FILE *fp = fopen(f_raw, "wb");
     if (!fp || fwrite(rgb, 1, raw * N, fp) != raw * N) { if (fp) fclose(fp); free(rgb); free(dec); return 1; }
     fclose(fp);
@@ -357,9 +569,16 @@ static int cmd_selftest(void) {
         if (!fo || read_exact(fo, dec, raw * N) != 0 || memcmp(rgb, dec, raw * N) != 0) rc = 1;
         if (fo) fclose(fo);
     }
-    remove(f_raw); remove(f_xv2); remove(f_bad); remove(f_fix); remove(f_out);
+    if (rc == 0) rc = cmd_seek(f_fix, 4u, f_sk);
+    if (rc == 0) {
+        FILE *fs = fopen(f_sk, "rb");
+        if (!fs || read_exact(fs, dec, raw) != 0 || memcmp(rgb + 4u * raw, dec, raw) != 0) rc = 1;
+        if (fs) fclose(fs);
+    }
+    if (rc == 0) rc = cmd_diff(f_xv2, f_fix);
+    remove(f_raw); remove(f_xv2); remove(f_bad); remove(f_fix); remove(f_out); remove(f_sk);
     free(rgb); free(dec);
-    if (rc == 0) printf("SELFTEST PASS: encode -> verify -> 3B corrupt -> heal -> decode memcmp=0\n");
+    if (rc == 0) printf("SELFTEST PASS: encode -> verify -> 3B corrupt -> heal -> decode -> seek -> diff memcmp=0\n");
     return rc;
 }
 
@@ -369,11 +588,13 @@ int main(int argc, char **argv) {
                 "usage:\n"
                 "  %s info   <file.xv2>\n"
                 "  %s verify <file.xv2>\n"
-                "  %s encode <out.xv2> <w> <h> <fps> <keyint> <in.rgb24>\n"
+                "  %s encode <out.xv2> <w> <h> <fps> <keyint> <in.rgb24|->\n"
                 "  %s decode <in.xv2> <out.rgb24>\n"
+                "  %s seek   <in.xv2> <frame_idx> <out.rgb24>\n"
+                "  %s diff   <a.xv2> <b.xv2>\n"
                 "  %s heal   <in.xv2> <out.xv2> <frame_idx> <o1[,o2[,o3[,o4]]]>\n"
                 "  %s selftest\n",
-                argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+                argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
     const char *cmd = argv[1];
@@ -381,6 +602,10 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "info") == 0 && argc == 3) return cmd_info_or_verify(argv[2], 0, NULL);
     if (strcmp(cmd, "verify") == 0 && argc == 3) return cmd_info_or_verify(argv[2], 1, NULL);
     if (strcmp(cmd, "decode") == 0 && argc == 4) return cmd_info_or_verify(argv[2], 1, argv[3]);
+    if (strcmp(cmd, "seek") == 0 && argc == 5) {
+        return cmd_seek(argv[2], (uint32_t)strtoul(argv[3], NULL, 10), argv[4]);
+    }
+    if (strcmp(cmd, "diff") == 0 && argc == 4) return cmd_diff(argv[2], argv[3]);
     if (strcmp(cmd, "encode") == 0 && argc == 8) {
         return cmd_encode(argv[2], (uint32_t)strtoul(argv[3], NULL, 10),
                           (uint32_t)strtoul(argv[4], NULL, 10),

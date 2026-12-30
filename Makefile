@@ -6,7 +6,7 @@ SIMD      ?= -mavx2 -mbmi2 -mfma
 INC        = -I video
 SAN        = -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
-.PHONY: all lib cli test asan portable fuzz bench verify-py clean
+.PHONY: all lib cli test asan portable fuzz bench wasm verify-py clean
 
 all: lib cli
 
@@ -55,11 +55,15 @@ bench: $(BUILD_DIR)
 	$(CC) -std=gnu99 -O3 $(SIMD) $(CFLAGS_W) $(XV_FLAGS) $(INC) video/bench_ci.c -o $(BUILD_DIR)/bench_ci -lm
 	$(BUILD_DIR)/bench_ci
 
+wasm: cli
+	clang --target=wasm32 -std=c99 -O3 -ffreestanding -fno-builtin -nostdlib $(CFLAGS_W) -Wno-unused-function -I video/wasm_shim -I video -Wl,--no-entry -Wl,--export-dynamic -Wl,--initial-memory=262144 video/xeno_wasm_decoder.c -o $(BUILD_DIR)/xeno_wasm_decoder.wasm
+	node tests/test_wasm_decoder.mjs $(BUILD_DIR)/xeno_wasm_decoder.wasm $(BUILD_DIR)/xeno_video_cli
+
 verify-py:
 	python3 -m py_compile video/*.py tests/*.py
 	python3 video/verify_integrity.py
 	python3 tests/test_xv01_compat.py
-	python3 -m unittest tests/test_swarm_visual.py -v
+	python3 -m unittest tests/test_swarm_visual.py tests/test_playwright_recorder.py -v
 
 clean:
 	rm -rf $(BUILD_DIR)

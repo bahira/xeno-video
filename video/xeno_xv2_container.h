@@ -14,7 +14,7 @@
  *
  *   Records (n_frames times):
  *     [0..11]  xvl_header_t (magic='XVL1', tile_len=frame_len, crc32c)
- *     [...]    .xv frame packet (types 0..8)
+ *     [...]    .xv frame packet (types 0..9)
  *
  *   Optional Footer Index (allows O(log K) seek to any keyframe):
  *     [0..3]   magic     "IDX1"

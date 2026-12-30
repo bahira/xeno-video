@@ -18,7 +18,7 @@ jobs:
       - name: Run Swarm Visual unit tests
         run: |
           python -m pip install --quiet pillow
-          python -m unittest tests/test_swarm_visual.py -v
+          python -m unittest tests/test_swarm_visual.py tests/test_playwright_recorder.py -v
 
   lazarus-c99:
     runs-on: ubuntu-latest
@@ -65,3 +65,17 @@ jobs:
           clang -std=gnu99 -O2 -mno-avx2 -Wall -Wextra -Werror -Wno-unused-function -Wno-array-bounds -I video -c video/xeno_video.c -o /tmp/xv-clang/xv.o
           clang -std=c99 -O2 -Wall -Wextra -Werror -I video video/xeno_video_cli.c /tmp/xv-clang/xv.o -lm -o /tmp/xv-clang/cli
           /tmp/xv-clang/cli selftest
+
+  wasm32:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Clang & LLD
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld
+      - name: Build & verify freestanding zero-import wasm32 decoder + GF(2) healer
+        run: |
+          make wasm
+          make clean

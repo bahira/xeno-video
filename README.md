@@ -133,12 +133,15 @@ No H.264 decoder ships in this repo: the smoke test checks Annex-B framing
 
 | File | Role |
 | :--- | :--- |
-| [`Makefile`](Makefile) | Out-of-tree build (`BUILD_DIR=/tmp/xeno-video-build`): `lib`, `cli`, `test`, `asan`, `portable`, `fuzz`, `bench`, `verify-py` |
+| [`Makefile`](Makefile) | Out-of-tree build (`BUILD_DIR=/tmp/xeno-video-build`): `lib`, `cli`, `test`, `asan`, `portable`, `fuzz`, `bench`, `wasm`, `verify-py` |
 | [`video/xeno_video.h`](video/xeno_video.h) | Public C API header (v1 ABI + reentrant `xv_ctx` v2 API) |
 | [`video/xeno_video.c`](video/xeno_video.c) | Reentrant `xv_ctx`, v1 ABI (`0-3`), `.xv v2` (`5/6=LZ77`, `7/8=LZ77+tANS-11`, `9=P-SCRL` + fast-path), M3 `#53` guards |
 | [`video/xeno_tans11.h`](video/xeno_tans11.h) | Portable ISO C99 zero-aware 5-lane GPR-only `tANS-11` codec (exact tail, fail-closed) |
 | [`video/xeno_xv2_container.h`](video/xeno_xv2_container.h) | Canonical `.xv2` container: CRC32C header, `XVL1` records, `IDX1`/`XVE2` `O(log K)` seek index |
-| [`video/xeno_video_cli.c`](video/xeno_video_cli.c) | Zero-dep C CLI: `info`, `verify`, `encode`, `decode`, `heal`, `selftest` |
+| [`video/xeno_video_cli.c`](video/xeno_video_cli.c) | Zero-dep C CLI: `info`, `verify`, `encode` (file or `-` stdin), `decode`, `seek` (`O(log K)` `IDX1`), `diff`, `heal`, `selftest` |
+| [`video/xeno_wasm_decoder.c`](video/xeno_wasm_decoder.c) / [`tests/test_wasm_decoder.mjs`](tests/test_wasm_decoder.mjs) | Pure freestanding zero-import `wasm32` decoder (`types 2,3,5-9`) + `XVL1` GF(2) 4B healer (`10,050 B`, 0 libc/WASI) |
+| [`video/xeno_playwright_recorder.py`](video/xeno_playwright_recorder.py) / [`tests/test_playwright_recorder.py`](tests/test_playwright_recorder.py) | Playwright E2E/agent `XSV1 v2` recorder, `--arena-mib` RAM cap, bit-exact `compare` + diff PNG heatmap |
+| [`video/term_to_xv2.py`](video/term_to_xv2.py) | Scrolling terminal/CI log → RGB24 → `.xv2` (`stdin` pipe) or `.xsv1` (`git log`: `0.65%` raw, `6.43× < PNG`) |
 | [`video/xeno_full_suite.c`](video/xeno_full_suite.c) | Bundled Mode 3 (`tANS-10`) engine (AVX2/BMI2, NEON & portable `-mno-avx2`, UBSan-clean, Clang-clean) |
 | [`video/xeno_video_lazarus.h`](video/xeno_video_lazarus.h) | `XVL1` SSE4.2 CRC32C, `xvl_inspect_header()`, `xvl_heal_at()`, `xvl_mitm_4holes_scratch()` |
 | [`tests/test_fuzz_corpus.c`](tests/test_fuzz_corpus.c) | 2,000-iteration deterministic fuzz harness across 5 parsers (`ASan`/`UBSan`) |
@@ -148,17 +151,26 @@ No H.264 decoder ships in this repo: the smoke test checks Annex-B framing
 | [`video/xeno_nvenc.{c,h}`](video/xeno_nvenc.c) / [`tests/test_nvenc_smoke.c`](tests/test_nvenc_smoke.c) | Optional hardware H.264 NVENC wrapper + Annex-B smoke test |
 | [`video/xeno_swarm_visual.py`](video/xeno_swarm_visual.py) / [`tests/test_swarm_visual.py`](tests/test_swarm_visual.py) | Thread-safe C99 wrapper, `XSV1` v1/v2, `XVMSwarmVisualArena` (`stdlib` + `Pillow`) |
 | [`video/player.py`](video/player.py) / [`video/verify_demo.py`](video/verify_demo.py) | Legacy Windows player (handles type `4`) & OpenCV frame verifier |
-| [`CHANGELOG.md`](CHANGELOG.md) / [`SECURITY.md`](SECURITY.md) | Release notes (`v1.0.0`, `v2.0.0`, `v2.1.0`) & threat model |
+| [`CHANGELOG.md`](CHANGELOG.md) / [`SECURITY.md`](SECURITY.md) | Release notes (`v1.0.0`, `v2.0.0`, `v2.1.0`, `Unreleased`) & threat model |
 
 ## Build & Quickstart
 
 ```bash
-make test asan portable fuzz bench verify-py
+make test asan portable fuzz bench wasm verify-py
 python3 video/bench_ui_suite.py --out docs/receipts/codec_bench_receipt.json
 
-# Standalone .xv2 CLI
+# Standalone .xv2 CLI (streaming stdin, O(log K) seek, bit-exact diff, 4B heal)
 make cli
 /tmp/xeno-video-build/xeno_video_cli selftest
+git log -n 80 --stat | python3 video/term_to_xv2.py /tmp/log.xv2 --compare-png
+/tmp/xeno-video-build/xeno_video_cli seek /tmp/log.xv2 10 /tmp/frame10.rgb
+
+# Playwright E2E / agent visual recording & golden-master regression gate
+python3 video/xeno_playwright_recorder.py record https://example.com /tmp/run.xsv1 --arena-mib 4
+python3 video/xeno_playwright_recorder.py compare /tmp/golden.xsv1 /tmp/run.xsv1 --diff-png /tmp/diff.png
+
+# Pure freestanding zero-import wasm32 decoder + GF(2) healer (requires clang + lld + node)
+make wasm
 ```
 
 `--no-verify` skips per-frame control decode (exactness covered by roundtrip tests); `--realtime` drops source frames to keep target wall-clock fps.

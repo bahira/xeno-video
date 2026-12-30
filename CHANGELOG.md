@@ -2,6 +2,14 @@
 
 All notable changes to `xeno-video` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **CLI streaming `stdin` (`-`), `O(log K)` `seek`, and bit-exact `diff`** (`video/xeno_video_cli.c`): `encode ... -` patches header `n_frames` + CRC32C at EOF with dynamic `IDX1` array; `seek <in.xv2> <frame_idx> <out.rgb24>` jumps via `xv2_seek_keyframe()`; `diff <a.xv2> <b.xv2>` reports first mismatch frame/pixel bbox (`memcmp == 0`); extended `selftest` verifies all three.
+- **Playwright E2E / agent recorder & golden-master verifier** (`video/xeno_playwright_recorder.py`, `tests/test_playwright_recorder.py`): `record` (`XSV1 v2`, optional JSON actions & `--arena-mib` RAM cap), `compare` (bit-exact `memcmp == 0` + red-highlight diff PNG heatmap), and `info`.
+- **Scrolling terminal/CI log recorder** (`video/term_to_xv2.py`): renders ANSI-stripped monospace logs to RGB24 and streams into `xeno_video_cli encode -` or `.xsv1`. Measured on `git log -n 80 --stat` (`20× 960×540`, `31.1 MB` raw): **`0.65%` raw (`202,447 B`, `I-LZT:1, P-SCRL:19`), `6.43×` smaller than `PNG lvl=6` (`4.18%`)**, `570 ms` vs `584 ms`.
+- **Pure freestanding zero-import `wasm32` decoder + `XVL1` GF(2) healer** (`video/xeno_wasm_decoder.c`, `video/wasm_shim/string.h`, `Makefile` `wasm` target, `tests/test_wasm_decoder.mjs`, CI `wasm32` job): **`10,050 B`**, 0 imports / 0 libc / 0 WASI, reuses `xeno_tans11.h` + `xeno_video_lazarus.h` directly; verified bit-exact across `skip`, `P-LZ`, `I-LZT`, `P-LZT`, `P-SCRL` plus 4-byte GF(2)³² self-healing.
+
 ## [2.1.0] - 2026-12-30
 
 ### Added
