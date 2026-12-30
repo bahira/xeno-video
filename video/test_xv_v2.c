@@ -178,6 +178,64 @@ int main(void) {
         printf("[PASS] M3 #53 Mode 3 header validation & overflow guards PASS\n");
     }
 
+    /* 9. P-SCRL (type 9) 1D vertical scroll prediction: up, down, and invalid dy guards */
+    {
+        uint8_t *sc0 = (uint8_t *)malloc(RAW);
+        uint8_t *sc1 = (uint8_t *)malloc(RAW);
+        uint8_t *sc2 = (uint8_t *)malloc(RAW);
+        assert(sc0 && sc1 && sc2);
+        size_t stride = (size_t)W * 3u;
+        uint32_t s = 0xCAFE1234u;
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+                size_t o = (size_t)y * stride + (size_t)x * 3u;
+                uint32_t v = xorshift32(&s);
+                if ((y % 12) >= 2 && (y % 12) <= 9 && (x % 6) < 4) {
+                    sc0[o] = (uint8_t)(80u + (v & 127u));
+                    sc0[o + 1] = (uint8_t)(120u + ((v >> 8) & 127u));
+                    sc0[o + 2] = (uint8_t)(160u + ((v >> 16) & 63u));
+                } else {
+                    sc0[o] = 10u; sc0[o + 1] = 14u; sc0[o + 2] = 24u;
+                }
+            }
+        }
+        /* Scroll UP by 16 rows (sy = y + 16), new solid band at bottom */
+        int dy_up = 16;
+        for (int y = 0; y < H - dy_up; y++) memcpy(sc1 + (size_t)y * stride, sc0 + (size_t)(y + dy_up) * stride, stride);
+        memset(sc1 + (size_t)(H - dy_up) * stride, 12, (size_t)dy_up * stride);
+        int n_up = xv_encode_frame_v2_ctx(c1, sc1, W, H, sc0, enc1, CAP);
+        assert(n_up > 0 && enc1[0] == 9);
+        assert(xv_decode_frame_ctx(c2, enc1, n_up, W, H, sc0, dec) == 0);
+        assert(memcmp(dec, sc1, RAW) == 0);
+
+        /* Scroll DOWN by 12 rows (sy = y - 12), new solid band at top */
+        int dy_dn = 12;
+        memset(sc2, 18, (size_t)dy_dn * stride);
+        for (int y = dy_dn; y < H; y++) memcpy(sc2 + (size_t)y * stride, sc0 + (size_t)(y - dy_dn) * stride, stride);
+        int n_dn = xv_encode_frame_v2_ctx(c1, sc2, W, H, sc0, enc2, CAP);
+        assert(n_dn > 0 && enc2[0] == 9);
+        assert(xv_decode_frame_ctx(c2, enc2, n_dn, W, H, sc0, dec) == 0);
+        assert(memcmp(dec, sc2, RAW) == 0);
+
+        /* Compare vs non-scroll v1 Mode 3 */
+        int n_up_v1 = xv_encode_frame_ctx(c1, sc1, W, H, sc0, enc2, CAP);
+        assert(n_up_v1 > 0 && n_up < n_up_v1);
+        printf("[PASS] P-SCRL (type 9): scroll_up v1=%d B vs v2=%d B (%.2fx), scroll_dn=%d B\n",
+               n_up_v1, n_up, (double)n_up_v1 / (double)n_up, n_dn);
+
+        /* Reject invalid dy values (0, +H, -H, INT32_MIN) and missing prev */
+        uint8_t bad_scrl[27] = {9, 22, 0, 0, 0, 64, 1, 0, 0, 180, 0, 0, 0,
+                                0, 0, 0, 0,  4, 0, 0, 0,  2, 0, 0, 0,  0xFF, 0};
+        assert(xv_decode_frame_ctx(c1, bad_scrl, sizeof(bad_scrl), W, H, sc0, dec) == -1); /* dy=0 */
+        uint32_t bad_dys[3] = {(uint32_t)H, (uint32_t)(-H), 0x80000000u};
+        for (int k = 0; k < 3; k++) {
+            memcpy(bad_scrl + 13, &bad_dys[k], 4);
+            assert(xv_decode_frame_ctx(c1, bad_scrl, sizeof(bad_scrl), W, H, sc0, dec) == -1);
+        }
+        assert(xv_decode_frame_ctx(c1, enc1, n_up, W, H, NULL, dec) == -1);
+        free(sc0); free(sc1); free(sc2);
+    }
+
     xv_ctx_destroy(c1);
     xv_ctx_destroy(c2);
     free(ui0); free(ui1); free(grad); free(noise); free(dec); free(dec2); free(enc1); free(enc2);

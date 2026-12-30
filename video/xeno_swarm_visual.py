@@ -57,7 +57,7 @@ XVL_MAGIC = 0x314C5658
 
 FRAME_TYPE_NAMES = {
     0: "I", 1: "P", 2: "raw", 3: "skip", 4: "P4",
-    5: "I-LZ", 6: "P-LZ", 7: "I-LZT", 8: "P-LZT",
+    5: "I-LZ", 6: "P-LZ", 7: "I-LZT", 8: "P-LZT", 9: "P-SCRL",
 }
 XL_ARENA_SLOTS = 16
 
@@ -623,7 +623,7 @@ def unpack_xsv1(
                 raise ValueError(f"Unrecoverable XVL1 CRC32C corruption at frame {idx}")
             healed_frames += 1
 
-        ref = prev if payload[0] in (1, 3, 4, 6) else None
+        ref = prev if payload[0] in (1, 3, 4, 6, 8, 9) else None
         rgb = eng.decode_frame(payload, w, h, ref)
         raw_hash.update(rgb)
         frames.append(rgb)

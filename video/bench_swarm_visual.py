@@ -439,7 +439,7 @@ def benchmark_workload(
     dec2 = []
     prev = None
     for p in xv2_payloads:
-        ref = prev if p[0] in (1, 3, 4, 6) else None
+        ref = prev if p[0] in (1, 3, 4, 6, 8, 9) else None
         o = native.decode_frame(p, w, h, ref)
         dec2.append(o)
         prev = o
@@ -567,6 +567,9 @@ def benchmark_xvm_v3(
     tmp_dir: Path,
 ) -> Dict[str, Any]:
     osfs_dir = BAHIRA_ROOT / "xeno-osfs" / "osfs"
+    if not (osfs_dir / "libxenofs.c").is_file() or not (osfs_dir / "xenofs_pack.c").is_file():
+        print("[xvm-v3]  Skipped (optional sibling repo xeno-osfs not present)")
+        return {"status": "skipped", "reason": f"missing sibling sources under {osfs_dir}"}
     libxenofs_so = tmp_dir / "libxenofs.so"
     packer_bin = tmp_dir / "xenofs_pack"
     reader_bin = tmp_dir / "xvm3_reader"
@@ -704,6 +707,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out-dir", required=True, help="Directory for PNG/GIF previews, .xsv1 bundles, and JSON report")
     ap.add_argument("--viewport", default="1280x720")
+    ap.add_argument("--root", default=str(BAHIRA_ROOT), help="Root directory serving workload HTML files")
     args = ap.parse_args()
 
     vw, vh = [int(x) for x in args.viewport.lower().split("x", 1)]
@@ -711,7 +715,7 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     native = XenoVideoNative()
 
-    srv, base_url = _start_http_server(BAHIRA_ROOT)
+    srv, base_url = _start_http_server(Path(args.root))
     tmp_dir = Path(tempfile.mkdtemp(prefix="xeno_visual_bench_"))
     try:
         all_wl_rows: Dict[str, List[Dict[str, Any]]] = {}

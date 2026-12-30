@@ -30,6 +30,7 @@ static const char *type_name(uint8_t t) {
         case 6: return "P-LZ";
         case 7: return "I-LZT";
         case 8: return "P-LZT";
+        case 9: return "P-SCRL";
         default: return "?";
     }
 }

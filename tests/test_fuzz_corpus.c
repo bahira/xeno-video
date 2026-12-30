@@ -106,8 +106,8 @@ int main(void) {
             for (int k = 0; k < len2; k++) mut[k] = (uint8_t)(rng64(&rng) & 0xFFu);
         }
         int r2 = xv_decode_frame_ctx(ctx, mut, len2, W, H, f0, dec);
-        if (r2 == 0 && (seed_v2[0] == 7 || seed_v2[0] == 8) && mode == 0 && len2 == n_v2) {
-            /* Single-byte flips in valid I-LZT/P-LZT should almost always fail state/CRC checks */
+        if (r2 == 0 && (seed_v2[0] == 7 || seed_v2[0] == 8 || seed_v2[0] == 9) && mode == 0 && len2 == n_v2) {
+            /* Single-byte flips in valid I-LZT/P-LZT/P-SCRL should almost always fail state/CRC checks */
             if (memcmp(dec, f1, RAW) != 0) accepted_corrupt_lzt++;
         }
 

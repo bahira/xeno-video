@@ -169,10 +169,10 @@ footer a { color: var(--text-muted); }
   <main class="wrap" id="top">
     
 <section class="hero" style="margin-top:0">
-  <div class="eyebrow">xeno-video v2.0.0 &middot; .xv v2 (I-LZT / P-LZT) &middot; XV2 &middot; S6 LAZARUS MITM-4H</div>
+  <div class="eyebrow">xeno-video v2 &middot; .xv v2 (I-LZT / P-LZT / P-SCRL) &middot; XV2 &middot; S6 LAZARUS MITM-4H</div>
   <h1><span class="grad">0.03% Synth UI</span> &amp; Self-Healing Lossless Video</h1>
   <p class="hero-sub">
-    Bit-exact lossless screen-capture codec in pure C99 (<code>SubGreen + MED 2D + LZ77 + zero-aware 5-lane tANS-11</code>),
+    Bit-exact lossless screen-capture codec in pure C99 (<code>SubGreen + MED 2D + 1D scroll P-SCRL + LZ77 + zero-aware 5-lane tANS-11</code>),
     canonical <code>.xv2</code> container with <code>O(log K)</code> seek index, standalone CLI, M3 <code>#53</code> bounds hardening,
     and <strong>S6 XENO-VIDEO-LAZARUS</strong> CRC32C GF(2) + freestanding zero-alloc <code>MITM-4H</code> self-healing (<code>memcmp == 0</code>, <code>PSNR = &infin; dB</code>).
   </p>
@@ -189,17 +189,17 @@ footer a { color: var(--text-muted); }
     <div class="kpi">
       <div class="kpi-label">bench_ci 20&times; 640&times;480</div>
       <div class="kpi-val c2">0.03% raw</div>
-      <div class="kpi-note"><code>237.54</code> enc / <code>249.95</code> dec MiB/s &middot; <strong>138.57 fps</strong></div>
+      <div class="kpi-note"><code>285.94</code> enc / <code>253.43</code> dec MiB/s &middot; <strong>152.86 fps</strong> (local VM)</div>
     </div>
     <div class="kpi">
-      <div class="kpi-label">UI Dashboard 10f</div>
-      <div class="kpi-val c1">0.62% raw</div>
-      <div class="kpi-note"><strong>7.85&times; &lt; v1</strong>, <strong>9.2&times; &lt; PNG</strong> (<code>48.5 ms</code> vs <code>292.6 ms</code> WebP)</div>
+      <div class="kpi-label">Terminal Scroll 10f (P-SCRL)</div>
+      <div class="kpi-val c1">0.81% raw</div>
+      <div class="kpi-note"><strong>6.84&times; &lt; prior v2</strong> (<code>5.54%</code>), <strong>3.12&times; &lt; PNG</strong> (<code>123.0 ms</code> vs <code>238.6 ms</code> WebP)</div>
     </div>
     <div class="kpi">
-      <div class="kpi-label">S6 Lazarus (64 KiB)</div>
-      <div class="kpi-val c3">0.008 ms seal</div>
-      <div class="kpi-note"><code>8,122 MiB/s</code> SSE4.2 &middot; 4B heal <code>0.190 ms</code> &middot; MITM-4H <code>0</code> allocs</div>
+      <div class="kpi-label">Chrome 158 (44&times; 1280&times;720)</div>
+      <div class="kpi-val c3">8.97% raw</div>
+      <div class="kpi-note"><strong>2.01&times; &lt; prior v2</strong> &middot; <code>XSV1 v2</code> <code>52.5</code> MiB/s &middot; <code>0.83%</code> Pulse v2</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">Hardening &amp; Fuzz</div>
@@ -211,20 +211,20 @@ footer a { color: var(--text-muted); }
 
 <section id="bench-bars">
   <h2>Verified Codec Suite (<code>docs/receipts/codec_bench_receipt.json</code>, 640&times;480 RGB24)</h2>
-  <p class="sec-lead">Measured on <code>2026-12-30</code>, SHA-256 verified bit-exact (<code>memcmp == 0</code>). PNG lvl=6 and WebP lossless are intra-only baselines; <code>v1</code>/<code>v2</code> use inter-frame coding on <code>*_10f</code> sequences.</p>
+  <p class="sec-lead">Measured on <code>2026-12-30</code>, SHA-256 verified bit-exact (<code>memcmp == 0</code>). PNG lvl=6 and WebP lossless are intra-only baselines; <code>v1</code>/<code>v2</code> use inter-frame coding (<code>I-LZT</code>/<code>P-LZT</code>/<code>P-SCRL</code>) on <code>*_10f</code> sequences.</p>
   <div class="card">
     <div class="tbl-wrap">
       <table>
         <thead>
-          <tr><th>Workload</th><th class="num">v1 Mode 3</th><th class="num">v2 LZ+tANS-11</th><th class="num">v2 Enc ms</th><th class="num">PNG lvl=6</th><th class="num">WebP lossless</th></tr>
+          <tr><th>Workload</th><th class="num">v1 Mode 3</th><th class="num">v2 (7/8/9)</th><th class="num">v2 Enc ms</th><th class="num">PNG lvl=6</th><th class="num">WebP lossless</th></tr>
         </thead>
         <tbody>
-          <tr><td><code>flat_ui_10f</code></td><td class="num">0.07%</td><td class="num"><strong>0.02%</strong> (3.01&times;)</td><td class="num">72.58 ms</td><td class="num">0.22% (101.4 ms)</td><td class="num">0.01% (113.1 ms)</td></tr>
-          <tr><td><code>dashboard_10f</code></td><td class="num">4.84%</td><td class="num"><strong>0.62%</strong> (7.85&times;)</td><td class="num"><strong>48.49 ms</strong></td><td class="num">5.66% (171.3 ms)</td><td class="num">0.34% (292.6 ms)</td></tr>
-          <tr><td><code>dashboard_intra</code></td><td class="num">9.70%</td><td class="num"><strong>1.60%</strong> (6.05&times;)</td><td class="num"><strong>4.65 ms</strong></td><td class="num">5.41% (18.0 ms)</td><td class="num">0.33% (33.4 ms)</td></tr>
-          <tr><td><code>terminal_10f</code></td><td class="num">12.35%</td><td class="num">5.54% (2.23&times;)</td><td class="num">178.31 ms</td><td class="num">2.53% (160.2 ms)</td><td class="num"><strong>0.72%</strong> (222.4 ms)</td></tr>
-          <tr><td><code>gradient_1f</code></td><td class="num">4.37%</td><td class="num">0.36% (11.98&times;)</td><td class="num"><strong>3.93 ms</strong></td><td class="num">0.22% (14.4 ms)</td><td class="num">0.15% (109.4 ms)</td></tr>
-          <tr><td><code>noise_1f</code></td><td class="num">100.00%</td><td class="num">100.00% (raw)</td><td class="num"><strong>26.48 ms</strong></td><td class="num">100.20% (58.1 ms)</td><td class="num">100.01% (88.1 ms)</td></tr>
+          <tr><td><code>flat_ui_10f</code></td><td class="num">0.07%</td><td class="num"><strong>0.02%</strong> (3.01&times;)</td><td class="num"><strong>79.92 ms</strong></td><td class="num">0.22% (104.2 ms)</td><td class="num">0.01% (117.9 ms)</td></tr>
+          <tr><td><code>dashboard_10f</code></td><td class="num">4.84%</td><td class="num"><strong>0.62%</strong> (7.85&times;)</td><td class="num"><strong>58.18 ms</strong></td><td class="num">5.66% (186.6 ms)</td><td class="num">0.34% (310.7 ms)</td></tr>
+          <tr><td><code>dashboard_intra</code></td><td class="num">9.70%</td><td class="num"><strong>1.60%</strong> (6.05&times;)</td><td class="num"><strong>4.45 ms</strong></td><td class="num">5.41% (17.8 ms)</td><td class="num">0.33% (32.1 ms)</td></tr>
+          <tr><td><code>terminal_10f</code></td><td class="num">12.35%</td><td class="num"><strong>0.81%</strong> (15.33&times;)</td><td class="num"><strong>122.99 ms</strong></td><td class="num">2.53% (161.5 ms)</td><td class="num"><strong>0.72%</strong> (238.6 ms)</td></tr>
+          <tr><td><code>gradient_1f</code></td><td class="num">4.37%</td><td class="num">0.36% (11.98&times;)</td><td class="num"><strong>4.00 ms</strong></td><td class="num">0.22% (16.1 ms)</td><td class="num">0.15% (115.7 ms)</td></tr>
+          <tr><td><code>noise_1f</code></td><td class="num">100.00%</td><td class="num">100.00% (raw)</td><td class="num"><strong>35.87 ms</strong></td><td class="num">100.20% (61.6 ms)</td><td class="num">100.01% (91.8 ms)</td></tr>
         </tbody>
       </table>
     </div>
@@ -250,15 +250,15 @@ footer a { color: var(--text-muted); }
     <h3>Honest Limits</h3>
     <ul>
       <li><code>xvl_heal_at()</code> requires distinct known byte offsets and caps recovery at <strong>k &le; 4 bytes per CRC32C header</strong>; <code>xvl_mitm_4holes_scratch()</code> requires 4 non-overlapping candidate sets (<code>M &le; 256</code>) + caller scratch + oracle callback. CRC32C is non-cryptographic (integrity against accidental errors only).</li>
-      <li>On vertically scrolling text without motion vectors (<code>terminal_10f</code>), <code>v2</code> (<code>5.54%</code>) trails intra-only <code>PNG</code> (<code>2.53%</code>) and <code>WebP lossless</code> (<code>0.72%</code>). <code>WebP</code> is smaller on every workload tested; <code>xeno-video</code> trades ratio for <code>1.25&times;&ndash;27.8&times;</code> faster CPU encode.</li>
-      <li>Real-browser Playwright <code>bench_swarm_visual.py</code> (<code>1280&times;720</code>) has not yet been re-run after adding <code>I-LZT</code>/<code>P-LZT</code> (types <code>7/8</code>).</li>
+      <li>On <code>terminal_10f</code>, <code>P-SCRL</code> (<code>0.81%</code>) trails intra-only <code>WebP lossless</code> (<code>0.72%</code>) by 0.09 pt while beating <code>PNG lvl=6</code> (<code>2.53%</code>) by <strong>3.12&times;</strong>. Across the 6-workload suite, <code>WebP lossless</code> is smaller on all 5 compressible workloads (<code>v2</code> is 75 B smaller on <code>noise_1f</code>) while <code>xeno-video</code> trades ratio for <code>1.48&times;&ndash;28.9&times;</code> faster CPU encode.</li>
+      <li>Real-browser Chrome <code>158.0.8127.36</code> benchmark (<code>44&times; 1280&times;720</code>, standalone HTML fetched from <code>bahira/*</code>, <code>errors: []</code>): <code>.xv v2</code> <code>8.97%</code> (<code>XSV1 v2</code> <code>52.46</code> enc / <code>123.54</code> dec MiB/s) trails <code>Anim WebP lossless</code> (<code>3.66%</code> at <code>4.88</code> MiB/s) and <code>WebP lossless</code> (<code>5.65%</code> at <code>3.51</code> MiB/s) on aggregate; on scrolling <code>superspear_pulse_v2</code>, <code>P-SCRL</code> reaches <strong><code>0.83%</code></strong> (&lt; <code>Anim WebP</code> <code>0.93%</code>). Optional <code>xvm_v3_lazy_vfs</code> was skipped (no sibling <code>xeno-osfs</code>).</li>
       <li>Optional <code>NVENC</code> side path requires API 12.0 headers, rejects <code>&lt; 160&times;120</code> in lossless 4:4:4 mode, and ships no H.264 decoder.</li>
     </ul>
   </div>
 </section>
 
     <footer>
-      <div><strong>xeno-video v2.0.0</strong> &middot; Updated <code>2026-12-30</code> &middot; Zero-CDN Dark Silicon Observatory &middot; MIT License</div>
+      <div><strong>xeno-video v2</strong> &middot; Updated <code>2026-12-30</code> &middot; Zero-CDN Dark Silicon Observatory &middot; MIT License</div>
       <div>
         <a href="https://github.com/bahira/xeno-video">Source on GitHub</a>
         &middot; <a href="https://bahira.github.io/">Hub</a>

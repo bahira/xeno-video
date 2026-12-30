@@ -2,7 +2,7 @@
 
 # `xeno-video`
 
-**Bit-Exact Lossless Screen-Capture Codec (`.xv v2` `I-LZ`/`P-LZ`/`I-LZT`/`P-LZT`, `XSV1 v2`, `XVL1` SSE4.2 GF(2)+MITM Self-Healing & Optional `NVENC`)**
+**Bit-Exact Lossless Screen-Capture Codec (`.xv v2` `I-LZ`/`P-LZ`/`I-LZT`/`P-LZT`/`P-SCRL`, `XSV1 v2`, `XVL1` SSE4.2 GF(2)+MITM Self-Healing & Optional `NVENC`)**
 
 [![CI](https://github.com/bahira/xeno-video/actions/workflows/ci.yml/badge.svg)](https://github.com/bahira/xeno-video/actions/workflows/ci.yml)
 [![Shift-Left](https://github.com/bahira/xeno-video/actions/workflows/shift-left.yml/badge.svg)](https://github.com/bahira/xeno-video/actions/workflows/shift-left.yml)
@@ -22,9 +22,9 @@ A lossless screen-video codec (reentrant C99 core + Python player/verifier) buil
 
 ```mermaid
 flowchart LR
-    RGB["Raw RGB24 Frame<br/>(Desktop / UI / Swarm Capture)"] --> CTX["xv_ctx (reentrant C99 + M3 #53 guards)<br/>.xv v2: 5/6=LZ77 · 7/8=LZ77+tANS-11 · Mode 3 tANS-10"]
+    RGB["Raw RGB24 Frame<br/>(Desktop / UI / Swarm Capture)"] --> CTX["xv_ctx (reentrant C99 + M3 #53 guards)<br/>.xv v2: 5/6=LZ77 · 7/8=LZ77+tANS-11 · 9=P-SCRL · Mode 3"]
     RGB -.->|"optional GB10 side path"| NV["video/xeno_nvenc.{c,h}<br/>H.264 High 4:4:4 lossless / NV12"]
-    CTX --> XV["Canonical .xv / .xv2 Stream<br/>0.03% synth UI · 1.57% PIL UI intra (3.76× < PNG)"]
+    CTX --> XV["Canonical .xv / .xv2 Stream<br/>0.03% synth UI · 0.81% scrolling term · 0.83% Pulse v2"]
     XV --> XVL["XVL1 Tile Seal<br/>SSE4.2 CRC32C · GF(2) 4B heal<br/>+ freestanding MITM 4-hole oracle"]
     XVL --> XSV["XSV1 v2 Container<br/>+ XVMSwarmVisualArena (XVM v5)"]
 ```
@@ -57,29 +57,44 @@ Clean-room CRC32C GF(2) tile self-healing header ([`video/xeno_video_lazarus.h`]
 | Heal 4 scattered bytes | `0.290 ms` | **`0.098 ms`** (`memcmp == 0`, `PSNR = ∞`) |
 | Heal 4-byte burst | `0.311 ms` | **`0.111 ms`** (`memcmp == 0`, `PSNR = ∞`) |
 
-### 3. `.xv v2` (`I-LZ`/`P-LZ` + `I-LZT`/`P-LZT` `tANS-11` Fast-Path) & Swarm Visual (`2026-12-30`)
+### 3. `.xv v2` (`I-LZ`/`P-LZ`, `I-LZT`/`P-LZT` `tANS-11` & `P-SCRL` 1D Scroll) & Swarm Visual (`2026-12-30`)
 
-Pure ISO C99 **zero-aware 5-lane GPR-only `tANS-11`** entropy stage ([`video/xeno_tans11.h`](video/xeno_tans11.h), zero AVX2/BMI2/FPU/stdlib, exact arbitrary tail handling for any `N >= 1`, fail-closed state & length validation) adapted from `bahira/xeno` (`core/bf16/xeno_tans11_storage.c`) and `bahira/xeno-zcomp` (`xt_tans.h`) on top of LZ77 (`7=I-LZT`, `8=P-LZT`). `xv_encode_frame_v2_ctx()` tries skip + LZ77 + `tANS-11` first and skips the expensive Mode 3 `tANS-10` pass when the packet is already `<= raw / 32` (`3.125%`).
+Pure ISO C99 **zero-aware 5-lane GPR-only `tANS-11`** entropy stage ([`video/xeno_tans11.h`](video/xeno_tans11.h), zero AVX2/BMI2/FPU/stdlib, exact arbitrary tail handling for any `N >= 1`, fail-closed state & length validation) adapted from `bahira/xeno` (`core/bf16/xeno_tans11_storage.c`) and `bahira/xeno-zcomp` (`xt_tans.h`) on top of LZ77 (`7=I-LZT`, `8=P-LZT`). `xv_encode_frame_v2_ctx()` adds **1D vertical scroll prediction (`9=P-SCRL`)** when standard `P` exceeds `raw / 64` (FNV-1a row fingerprints + exact `memcmp` majority vote over `dy = sy - y`, row-shifted delta + `SubGreen+MED+LZ77+tANS-11`, strict `0 < |dy| < h` decode checks), and skips the expensive Mode 3 `tANS-10` pass when the packet is already `<= raw / 32` (`3.125%`).
 
 Same-VM `video/bench_ci.c` (`20× 640×480` UI, GCC 13.3 `-O3 -mavx2 -mbmi2 -mfma`, `memcmp == 0`):
 - Before (`63f4770` LZ-only): `0.14%` (`25,935 B`), `68.33` enc / `161.11` dec MiB/s (`54.59 fps`)
 - `I-LZT`/`P-LZT` (no fast-path): `0.03%`, `64.62` enc / `240.04` dec MiB/s (`57.93 fps`)
-- **`I-LZT`/`P-LZT` + fast-path**: **`0.03%` (`4.67×` smaller)**, **`237.54` enc (`3.48×` faster)** / **`249.95` dec MiB/s (`138.57 fps`, `2.54×` faster)**
+- `I-LZT`/`P-LZT` + fast-path: `0.03%` (`4.67×` smaller), `237.54` enc / `249.95` dec MiB/s (`138.57 fps`)
+- **`I-LZT`/`P-LZT`/`P-SCRL` + fast-path**: **`0.03%`**, **`285.94` enc / `253.43` dec MiB/s (`152.86 fps`, zero regression)**
 
 Reproducible 6-workload suite ([`video/bench_ui_suite.py`](video/bench_ui_suite.py) → [`docs/receipts/codec_bench_receipt.json`](docs/receipts/codec_bench_receipt.json), `640×480` RGB24, SHA-256 verified; `PNG`/`WebP` are intra-only baselines):
 
-| Workload | `v1` Mode 3 | **`v2` (`7/8`)** | `v2` Enc ms | `PNG lvl=6` | `WebP lossless` |
+| Workload | `v1` Mode 3 | **`v2` (`7/8/9`)** | `v2` Enc ms | `PNG lvl=6` | `WebP lossless` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `flat_ui_10f` | `0.07%` | **`0.02%`** (`3.01× < v1`) | `72.58 ms` | `0.22%` (`101.40 ms`) | `0.01%` (`113.07 ms`) |
-| `dashboard_10f` | `4.84%` | **`0.62%`** (`7.85× < v1`) | **`48.49 ms`** | `5.66%` (`171.28 ms`) | `0.34%` (`292.64 ms`) |
-| `dashboard_intra` | `9.70%` | **`1.60%`** (`6.05× < v1`) | **`4.65 ms`** | `5.41%` (`17.95 ms`) | `0.33%` (`33.35 ms`) |
-| `terminal_10f` | `12.35%` | `5.54%` (`2.23× < v1`) | `178.31 ms` | `2.53%` (`160.20 ms`) | **`0.72%`** (`222.44 ms`) |
-| `gradient_1f` | `4.37%` | `0.36%` (`11.98× < v1`) | **`3.93 ms`** | `0.22%` (`14.41 ms`) | `0.15%` (`109.38 ms`) |
-| `noise_1f` | `100.00%` | `100.00%` (`raw`) | **`26.48 ms`** | `100.20%` (`58.09 ms`) | `100.01%` (`88.09 ms`) |
+| `flat_ui_10f` | `0.07%` | **`0.02%`** (`3.01× < v1`) | **`79.92 ms`** | `0.22%` (`104.22 ms`) | `0.01%` (`117.91 ms`) |
+| `dashboard_10f` | `4.84%` | **`0.62%`** (`7.85× < v1`) | **`58.18 ms`** | `5.66%` (`186.55 ms`) | `0.34%` (`310.67 ms`) |
+| `dashboard_intra` | `9.70%` | **`1.60%`** (`6.05× < v1`) | **`4.45 ms`** | `5.41%` (`17.80 ms`) | `0.33%` (`32.14 ms`) |
+| `terminal_10f` | `12.35%` | **`0.81%`** (`15.33× < v1`, `P-SCRL:9`) | **`122.99 ms`** | `2.53%` (`161.45 ms`) | **`0.72%`** (`238.60 ms`) |
+| `gradient_1f` | `4.37%` | `0.36%` (`11.98× < v1`) | **`4.00 ms`** | `0.22%` (`16.05 ms`) | `0.15%` (`115.67 ms`) |
+| `noise_1f` | `100.00%` | `100.00%` (`raw`) | **`35.87 ms`** | `100.20%` (`61.57 ms`) | `100.01%` (`91.83 ms`) |
 
-`video/test_xv_v2.c` (`320×180`): UI intra `3,719 → 357 B` (`10.42×`), UI P-frame `6,235 → 363 B` (`17.18×`).
+`video/test_xv_v2.c` (`320×180`): UI intra `3,719 → 357 B` (`10.42×`), UI P-frame `6,235 → 363 B` (`17.18×`), `P-SCRL` scroll up `145,926 → 81 B` (`1,801.56×`), scroll down `98 B`.
 
-*(Previous `2026-12-25` real-browser `44× 1280×720` `bench_swarm_visual.py` baseline before `I-LZT`/`P-LZT`: `.xv v2 (5/6)` `18.02%` at `51.53` enc / `139.58` dec MiB/s, `XSV1 v2` `42.81` / `103.77` MiB/s, `Anim WebP lossless` `5.04%` at `3.19` MiB/s, `PNG lvl=6` `9.03%` at `25.82` MiB/s, `Anim GIF` `4.67%` lossy `41.15 dB`; not yet re-run with Playwright/Chrome after `7/8`.)*
+**Real-browser `44× 1280×720` (`116.02 MiB` raw, Playwright + Chrome `158.0.8127.36`, `errors: []`, standalone HTML fetched from `bahira/*`, `2026-12-30`):**
+
+| Pipeline | Ratio (% raw) | Enc MiB/s | Dec MiB/s | Exact |
+| :--- | ---: | ---: | ---: | :---: |
+| `.xv (std)` v1 | `13.78%` | `84.64` | `157.90` | `∞ dB` |
+| **`.xv v2` (`7/8/9`)** | **`8.97%`** (`11.14×`, `2.01× <` prior `5/6`) | `37.87` | `87.46` | `∞ dB` |
+| **`XSV1 v2` (`.xv2 + XVL1`)** | **`8.97%`** | **`52.46`** | `123.54` | `∞ dB` |
+| `PNG (lvl=6, frame)` | `7.82%` | `28.82` | `165.18` | `∞ dB` |
+| `WebP lossless (frame)` | `5.65%` | `3.51` | `210.56` | `∞ dB` |
+| `Anim WebP (lossless)` | `3.66%` | `4.88` | `252.39` | `∞ dB` |
+| `Anim GIF (256c)` | `3.19%` | `19.26` | `347.15` | `40.64 dB` (lossy) |
+
+- Per-workload highlight (`superspear_pulse_v2`, 12f): **`.xv v2` / `XSV1 v2` hit `0.83%`** (`I-LZT:1, P-SCRL:4, skip:7`, `XSV1 v2` `91.05` enc / `173.70` dec MiB/s) — **smaller than `Anim WebP lossless` (`0.93%`), `Anim GIF` lossy (`1.17%`), `WebP` (`2.02%`), `PNG lvl=6` (`4.53%`), and `.xv v1` (`7.29%`)**.
+- `xvm_v5_sweep` (`python-fallback`, 2/4/8 MiB caps): `44/44` SHA-256 OK, `0` pinned evictions; `xvm_v3_lazy_vfs` skipped (optional sibling `xeno-osfs` not cloned).
+- Prior `2026-12-25` real-browser baseline before `7/8/9`: `.xv v2 (5/6)` `18.02%`.
 
 ## NVENC Hardware H.264 Encode (Optional Side Path)
 
@@ -120,7 +135,7 @@ No H.264 decoder ships in this repo: the smoke test checks Annex-B framing
 | :--- | :--- |
 | [`Makefile`](Makefile) | Out-of-tree build (`BUILD_DIR=/tmp/xeno-video-build`): `lib`, `cli`, `test`, `asan`, `portable`, `fuzz`, `bench`, `verify-py` |
 | [`video/xeno_video.h`](video/xeno_video.h) | Public C API header (v1 ABI + reentrant `xv_ctx` v2 API) |
-| [`video/xeno_video.c`](video/xeno_video.c) | Reentrant `xv_ctx`, v1 ABI (`0-3`), `.xv v2` (`5/6=LZ77`, `7/8=LZ77+tANS-11` + fast-path), M3 `#53` guards |
+| [`video/xeno_video.c`](video/xeno_video.c) | Reentrant `xv_ctx`, v1 ABI (`0-3`), `.xv v2` (`5/6=LZ77`, `7/8=LZ77+tANS-11`, `9=P-SCRL` + fast-path), M3 `#53` guards |
 | [`video/xeno_tans11.h`](video/xeno_tans11.h) | Portable ISO C99 zero-aware 5-lane GPR-only `tANS-11` codec (exact tail, fail-closed) |
 | [`video/xeno_xv2_container.h`](video/xeno_xv2_container.h) | Canonical `.xv2` container: CRC32C header, `XVL1` records, `IDX1`/`XVE2` `O(log K)` seek index |
 | [`video/xeno_video_cli.c`](video/xeno_video_cli.c) | Zero-dep C CLI: `info`, `verify`, `encode`, `decode`, `heal`, `selftest` |
@@ -133,7 +148,7 @@ No H.264 decoder ships in this repo: the smoke test checks Annex-B framing
 | [`video/xeno_nvenc.{c,h}`](video/xeno_nvenc.c) / [`tests/test_nvenc_smoke.c`](tests/test_nvenc_smoke.c) | Optional hardware H.264 NVENC wrapper + Annex-B smoke test |
 | [`video/xeno_swarm_visual.py`](video/xeno_swarm_visual.py) / [`tests/test_swarm_visual.py`](tests/test_swarm_visual.py) | Thread-safe C99 wrapper, `XSV1` v1/v2, `XVMSwarmVisualArena` (`stdlib` + `Pillow`) |
 | [`video/player.py`](video/player.py) / [`video/verify_demo.py`](video/verify_demo.py) | Legacy Windows player (handles type `4`) & OpenCV frame verifier |
-| [`CHANGELOG.md`](CHANGELOG.md) / [`SECURITY.md`](SECURITY.md) | Release notes (`v1.0.0`, `v2.0.0`) & threat model |
+| [`CHANGELOG.md`](CHANGELOG.md) / [`SECURITY.md`](SECURITY.md) | Release notes (`v1.0.0`, `v2.0.0`, `Unreleased`) & threat model |
 
 ## Build & Quickstart
 
@@ -151,8 +166,8 @@ make cli
 ## Honest Limits
 
 - Screen content is the target. On camera footage the ratio is much worse (`35.9%`; `x264rgb` wins on pans).
-- On vertically scrolling text without motion vectors (`terminal_10f`), `v2` (`5.54%`) trails intra-only `PNG lvl=6` (`2.53%`) and `WebP lossless` (`0.72%`). `WebP lossless` is smaller on every workload tested; `xeno-video` trades ratio for `1.25×–27.8×` faster CPU encode.
-- Real-browser `44× 1280×720` Playwright benchmark (`video/bench_swarm_visual.py`) has not yet been re-run after adding `I-LZT`/`P-LZT` (`types 7/8`).
+- On `terminal_10f`, `P-SCRL` (`0.81%`) trails intra-only `WebP lossless` (`0.72%`) by `0.09 pt` while beating `PNG lvl=6` (`2.53%`) by `3.12×`. Across the 6-workload suite, `WebP lossless` is smaller on all 5 compressible workloads (`v2` is 75 B smaller on `noise_1f`) while `xeno-video` trades ratio for `1.48×–28.9×` faster CPU encode.
+- Real-browser Chrome `158.0.8127.36` benchmark (`44× 1280×720`, standalone HTML fetched from `bahira/*`, `errors: []`): aggregate `.xv v2` `8.97%` (`XSV1 v2` `52.46` enc / `123.54` dec MiB/s) trails `Anim WebP lossless` (`3.66%` at `4.88` MiB/s) and `WebP lossless` (`5.65%` at `3.51` MiB/s); optional `xvm_v3_lazy_vfs` was skipped (no sibling `xeno-osfs`). On scrolling `superspear_pulse_v2`, `P-SCRL` beats `Anim WebP lossless` (`0.83%` vs `0.93%`).
 - `XVL1` GF(2) recovery (`xvl_heal_at`) requires known distinct byte offsets and caps unique recovery at `k <= 4` bytes per 32-bit CRC32C header (rank-deficient subsets return `-1`). `xvl_mitm_4holes_scratch` requires 4 non-overlapping candidate sets (`M <= 256` each) plus a caller-supplied scratch buffer and oracle callback. CRC32C is not cryptographic authentication.
 - The committed `data/screen.mp4` compresses to `9.17%` of raw (legacy v1 `types {0:5, 4:85}`), not the `3.60%` of the original unbundled screen capture.
 - `video/xeno_swarm_visual.py`, `tests/test_swarm_visual.py`, and `video/bench_ui_suite.py` require `Pillow` (`PIL`); the `xl-c99` eviction backend is optional and only loads when the sibling `../xeno-lang` repo is present.

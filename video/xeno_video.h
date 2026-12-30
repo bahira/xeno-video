@@ -8,7 +8,8 @@
  * Frame wire format (little-endian):
  *   u8  type   0=I (Mode 3), 1=P (Mode 3 delta), 2=raw, 3=skip,
  *              4=P-plane (external via xv_compress_plane),
- *              5=I-LZ, 6=P-LZ, 7=I-LZT (LZ77+tANS-11), 8=P-LZT
+ *              5=I-LZ, 6=P-LZ, 7=I-LZT (LZ77+tANS-11), 8=P-LZT,
+ *              9=P-SCRL (1D vertical scroll delta + LZ77 + tANS-11)
  *   u32 size   payload byte length
  *   payload    format-specific bytes
  */

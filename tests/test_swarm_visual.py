@@ -75,6 +75,33 @@ class TestSwarmVisual(unittest.TestCase):
                 self.assertEqual(stats["sse"], 0)
                 self.assertTrue(math.isinf(stats["psnr_db"]))
 
+    def test_xsv1_v2_scroll_and_lzt_roundtrip(self) -> None:
+        w, h = 128, 96
+        base = bytearray(w * h * 3)
+        for y in range(h):
+            row_col = (y * 37) & 0xFF
+            for x in range(w):
+                idx = (y * w + x) * 3
+                base[idx] = (row_col ^ ((x * 13) & 0xFF)) & 0xFF
+                base[idx + 1] = ((row_col + x * 5) ^ ((y // 4) * 29)) & 0xFF
+                base[idx + 2] = ((row_col * 3 + x) & 0xFF)
+        dy = 12
+        scrolled = bytearray(w * h * 3)
+        stride = w * 3
+        scrolled[: (h - dy) * stride] = base[dy * stride :]
+        scrolled[(h - dy) * stride :] = b"\x11\x22\x33" * (dy * w)
+        frames = [bytes(base), bytes(scrolled)]
+        blob, enc_meta = pack_xsv1(frames, w, h, keyint=30, codec_mode="v2", native=self.native)
+        self.assertGreaterEqual(enc_meta["type_counts"].get("P-SCRL", 0), 1)
+        dec_frames, dec_meta = unpack_xsv1(blob, native=self.native)
+        self.assertTrue(dec_meta["bit_exact"])
+        self.assertEqual(dec_frames, frames)
+        ui_frames = _make_synthetic_ui_frames(w, h, 4)
+        ui_blob, _ = pack_xsv1(ui_frames, w, h, keyint=30, codec_mode="v2", native=self.native)
+        ui_dec, ui_dec_meta = unpack_xsv1(ui_blob, native=self.native)
+        self.assertTrue(ui_dec_meta["bit_exact"])
+        self.assertEqual(ui_dec, ui_frames)
+
     def test_xsv1_lazarus_heals_4_scattered_bytes_and_rejects_5(self) -> None:
         w, h = 128, 96
         frames = _make_synthetic_ui_frames(w, h, 3)

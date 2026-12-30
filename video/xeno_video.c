@@ -7,11 +7,13 @@
  * Format de trame (little-endian) :
  *   u8  type     0=I (Mode 3), 1=P (Mode 3 delta), 2=raw, 3=skip,
  *                5=I-LZ (SubGreen+MED+LZ77), 6=P-LZ (delta+SubGreen+MED+LZ77),
- *                7=I-LZT (SubGreen+MED+LZ77+tANS11), 8=P-LZT (delta+SubGreen+MED+LZ77+tANS11)
+ *                7=I-LZT (SubGreen+MED+LZ77+tANS11), 8=P-LZT (delta+SubGreen+MED+LZ77+tANS11),
+ *                9=P-SCRL (1D vertical scroll delta+SubGreen+MED+LZ77+tANS11)
  *   u32 taille   taille du payload
  *   payload      blob Mode 3 (I/P), w*h*3 octets bruts (raw),
- *                [u32 w][u32 h][u32 lz_len][lz_bytes] (I-LZ/P-LZ), ou
- *                [u32 w][u32 h][u32 lz_len][u32 t_len][tans11_bytes] (I-LZT/P-LZT)
+ *                [u32 w][u32 h][u32 lz_len][lz_bytes] (I-LZ/P-LZ),
+ *                [u32 w][u32 h][u32 lz_len][u32 t_len][tans11_bytes] (I-LZT/P-LZT), ou
+ *                [u32 w][u32 h][i32 dy][u32 lz_len][u32 t_len][tans11_bytes] (P-SCRL)
  *
  * Type 4 (produit par player.py, pas par xv_encode_frame) : trame P "plane"
  *   u8  type = 4 | u32 c | c octets = plan MED compressé par xv_compress_plane
@@ -67,6 +69,10 @@ typedef struct xv_ctx {
     size_t   tans_buf_cap;
     uint8_t *tans_rev;
     size_t   tans_rev_cap;
+    uint8_t *scrl_delta;
+    size_t   scrl_delta_cap;
+    uint8_t *scrl_meta;
+    size_t   scrl_meta_cap;
     int32_t  ht[XV_LZ_HASH_SIZE];
 } xv_ctx;
 
@@ -371,7 +377,111 @@ XV_EXPORT void xv_ctx_destroy(xv_ctx *ctx) {
     free(ctx->alt);
     free(ctx->tans_buf);
     free(ctx->tans_rev);
+    free(ctx->scrl_delta);
+    free(ctx->scrl_meta);
     free(ctx);
+}
+
+static uint64_t xv_row_fingerprint(const uint8_t *row, int w, int *is_uniform) {
+    int samples = w < 64 ? w : 64;
+    uint8_t r0 = row[0], g0 = row[1], b0 = row[2];
+    int uniform = 1;
+    uint64_t h = 14695981039346656037ULL;
+    for (int i = 0; i < samples; i++) {
+        int x = (samples == w) ? i : (int)((int64_t)i * (int64_t)(w - 1) / (int64_t)(samples - 1));
+        size_t o = (size_t)x * 3u;
+        uint8_t r = row[o], g = row[o + 1u], b = row[o + 2u];
+        if (r != r0 || g != g0 || b != b0) uniform = 0;
+        h ^= (uint64_t)r; h *= 1099511628211ULL;
+        h ^= (uint64_t)g; h *= 1099511628211ULL;
+        h ^= (uint64_t)b; h *= 1099511628211ULL;
+    }
+    *is_uniform = uniform;
+    return h;
+}
+
+typedef struct {
+    uint64_t hash;
+    int32_t  row;
+    uint16_t count;
+    uint16_t used;
+} xv_row_slot;
+
+/*
+ * Fast 1D vertical scroll detector via sampled row fingerprints + exact memcmp.
+ * Returns dominant non-zero shift dy such that cur[y] matches prev[y + dy], or 0.
+ */
+static int xv_detect_scroll_dy(xv_ctx *ctx, const uint8_t *prev, const uint8_t *cur, int w, int h) {
+    if (!ctx || !prev || !cur || w <= 0 || h < 8) return 0;
+    size_t hcap = 16u;
+    while (hcap < (size_t)h * 2u) hcap <<= 1;
+    size_t vote_n = (size_t)h * 2u + 1u;
+    size_t tab_bytes = hcap * sizeof(xv_row_slot);
+    size_t vote_bytes = vote_n * sizeof(uint32_t);
+    size_t align_pad = 16u;
+    if (!xv_grow(&ctx->scrl_meta, &ctx->scrl_meta_cap, tab_bytes + align_pad + vote_bytes)) return 0;
+
+    xv_row_slot *tab = (xv_row_slot *)(((uintptr_t)ctx->scrl_meta + 7u) & ~(uintptr_t)7u);
+    uint32_t *votes = (uint32_t *)(((uintptr_t)tab + tab_bytes + 7u) & ~(uintptr_t)7u);
+    memset(tab, 0, tab_bytes);
+    memset(votes, 0, vote_bytes);
+
+    size_t mask = hcap - 1u;
+    size_t stride = (size_t)w * 3u;
+    for (int y = 0; y < h; y++) {
+        int uniform = 0;
+        uint64_t fp = xv_row_fingerprint(prev + (size_t)y * stride, w, &uniform);
+        if (uniform) continue;
+        size_t s = (size_t)(fp * 11400714819323198485ULL) & mask;
+        while (tab[s].used && tab[s].hash != fp) s = (s + 1u) & mask;
+        if (!tab[s].used) {
+            tab[s].hash = fp;
+            tab[s].row = (int32_t)y;
+            tab[s].count = 1u;
+            tab[s].used = 1u;
+        } else if (tab[s].count < 65535u) {
+            tab[s].count++;
+        }
+    }
+
+    int best_dy = 0;
+    uint32_t best_votes = 0u;
+    for (int y = 0; y < h; y++) {
+        int uniform = 0;
+        uint64_t fp = xv_row_fingerprint(cur + (size_t)y * stride, w, &uniform);
+        if (uniform) continue;
+        size_t s = (size_t)(fp * 11400714819323198485ULL) & mask;
+        while (tab[s].used && tab[s].hash != fp) s = (s + 1u) & mask;
+        if (!tab[s].used || tab[s].count != 1u) continue;
+        int sy = (int)tab[s].row;
+        if (sy == y) continue;
+        if (memcmp(cur + (size_t)y * stride, prev + (size_t)sy * stride, stride) != 0) continue;
+        int dy = sy - y;
+        size_t vi = (size_t)(dy + h);
+        uint32_t v = ++votes[vi];
+        if (v > best_votes) {
+            best_votes = v;
+            best_dy = dy;
+        }
+    }
+
+    uint32_t min_votes = (h >= 64) ? 8u : (h >= 16 ? 4u : 2u);
+    return (best_votes >= min_votes) ? best_dy : 0;
+}
+
+static void xv_apply_scroll_delta(const uint8_t *rgb, const uint8_t *prev, int w, int h, int dy, uint8_t *out) {
+    size_t stride = (size_t)w * 3u;
+    for (int y = 0; y < h; y++) {
+        int64_t sy = (int64_t)y + (int64_t)dy;
+        const uint8_t *src = rgb + (size_t)y * stride;
+        uint8_t *dst = out + (size_t)y * stride;
+        if (sy >= 0 && sy < (int64_t)h) {
+            const uint8_t *prow = prev + (size_t)sy * stride;
+            for (size_t x = 0; x < stride; x++) dst[x] = (uint8_t)(src[x] - prow[x]);
+        } else {
+            memcpy(dst, src, stride);
+        }
+    }
 }
 
 XV_EXPORT int xv_encode_frame_ctx(xv_ctx *ctx, const uint8_t *rgb, int w, int h,
@@ -467,7 +577,46 @@ XV_EXPORT int xv_encode_frame_v2_ctx(xv_ctx *ctx, const uint8_t *rgb, int w, int
         }
     }
 
-    /* Fast-path: skip expensive Mode 3 tANS-10 pass if LZ77/tANS-11 already <= 3.125% raw. */
+    /* 1D vertical scroll prediction (type 9 = P-SCRL) only when standard P isn't already tiny. */
+    if (prev && (best_n < 0 || (size_t)best_n > raw / 64u)) {
+        int dy = xv_detect_scroll_dy(ctx, prev, rgb, w, h);
+        if (dy != 0 &&
+            xv_grow(&ctx->scrl_delta, &ctx->scrl_delta_cap, raw) &&
+            xv_grow(&ctx->res, &ctx->res_cap, raw) &&
+            xv_grow(&ctx->alt, &ctx->alt_cap, raw + 128u)) {
+            xv_apply_scroll_delta(rgb, prev, w, h, dy, ctx->scrl_delta);
+            xv_subgreen_med_fwd(ctx->scrl_delta, (uint32_t)w, (uint32_t)h, ctx->res);
+            size_t lz_n = xv_lz_compress(ctx->res, raw, ctx->alt + 12u, raw + 116u, ctx->ht);
+            if (lz_n > 0u && lz_n <= raw + 128u &&
+                xv_grow(&ctx->tans_buf, &ctx->tans_buf_cap, lz_n + 1024u) &&
+                xv_grow(&ctx->tans_rev, &ctx->tans_rev_cap, lz_n * 2u + 64u)) {
+                size_t t_len = xt11_compress(
+                    ctx->alt + 12u, lz_n,
+                    ctx->tans_buf, ctx->tans_buf_cap,
+                    ctx->tans_rev, ctx->tans_rev_cap
+                );
+                size_t cand_n = 25u + t_len;
+                if (t_len > 0u && cand_n <= (size_t)cap &&
+                    (best_n < 0 ? cand_n < (5u + raw) : cand_n < (size_t)best_n)) {
+                    uint32_t psz = (uint32_t)(20u + t_len);
+                    uint32_t dy_u;
+                    int32_t dy32 = (int32_t)dy;
+                    memcpy(&dy_u, &dy32, 4u);
+                    out[0] = 9;
+                    put32(out + 1, psz);
+                    put32(out + 5, (uint32_t)w);
+                    put32(out + 9, (uint32_t)h);
+                    put32(out + 13, dy_u);
+                    put32(out + 17, (uint32_t)lz_n);
+                    put32(out + 21, (uint32_t)t_len);
+                    memcpy(out + 25, ctx->tans_buf, t_len);
+                    best_n = (int)cand_n;
+                }
+            }
+        }
+    }
+
+    /* Fast-path: skip expensive Mode 3 tANS-10 pass if LZ77/tANS-11/P-SCRL already <= 3.125% raw. */
     if (best_n > 0 && (size_t)best_n <= raw / 32u) {
         return best_n;
     }
@@ -529,6 +678,33 @@ XV_EXPORT int xv_decode_frame_ctx(xv_ctx *ctx, const uint8_t *in, int len, int w
         xv_subgreen_med_inv(ctx->res, (uint32_t)w, (uint32_t)h, rgb);
         if (type == 8) {
             for (size_t i = 0; i < raw; i++) rgb[i] = (uint8_t)(rgb[i] + prev[i]);
+        }
+        return 0;
+    }
+    if (type == 9) {
+        if (psz < 20u || !prev) return -1;
+        uint32_t bw = get32(in + 5), bh = get32(in + 9);
+        uint32_t dy_u = get32(in + 13);
+        int32_t dy;
+        memcpy(&dy, &dy_u, 4u);
+        uint32_t lz_len = get32(in + 17), t_len = get32(in + 21);
+        if (bw != (uint32_t)w || bh != (uint32_t)h) return -1;
+        if (dy == 0 || (int64_t)dy <= -(int64_t)h || (int64_t)dy >= (int64_t)h) return -1;
+        if ((uint64_t)t_len + 20ULL != (uint64_t)psz) return -1;
+        if (lz_len == 0u || (size_t)lz_len > raw + 128u) return -1;
+        if (!xv_grow(&ctx->alt, &ctx->alt_cap, (size_t)lz_len)) return -1;
+        if (!xv_grow(&ctx->res, &ctx->res_cap, raw)) return -1;
+        if (xt11_decompress(in + 25, (size_t)t_len, ctx->alt, (size_t)lz_len) != 0) return -1;
+        if (xv_lz_decompress(ctx->alt, (size_t)lz_len, ctx->res, raw) != 0) return -1;
+        xv_subgreen_med_inv(ctx->res, (uint32_t)w, (uint32_t)h, rgb);
+        size_t stride = (size_t)w * 3u;
+        for (int y = 0; y < h; y++) {
+            int64_t sy = (int64_t)y + (int64_t)dy;
+            if (sy >= 0 && sy < (int64_t)h) {
+                uint8_t *dst = rgb + (size_t)y * stride;
+                const uint8_t *prow = prev + (size_t)sy * stride;
+                for (size_t x = 0; x < stride; x++) dst[x] = (uint8_t)(dst[x] + prow[x]);
+            }
         }
         return 0;
     }

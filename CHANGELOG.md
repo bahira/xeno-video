@@ -2,6 +2,19 @@
 
 All notable changes to `xeno-video` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **1D vertical scroll prediction (`type 9 = P-SCRL`)** in `video/xeno_video.c` (wire format `[u8 9][u32 psz=20+t_len][u32 w][u32 h][i32 dy][u32 lz_len][u32 t_len][tans11_bytes]`): row-fingerprinted FNV-1a + exact `memcmp` majority vote (`dy` histogram) using lazy `scrl_delta` buffer, probed only when standard `P` exceeds `raw / 64`. Strict decode validation (`prev != NULL`, `0 < |dy| < h`, `t_len + 20 == psz`, `1 <= lz_len <= raw + 128`). Cuts `terminal_10f` from `5.54%` to **`0.81%`** (**`6.84×`**, `15.33× < v1`, `3.12× < PNG lvl=6`, `122.99 ms`).
+- **`--root` CLI option** and graceful skip of optional `xvm_v3_lazy_vfs` (when sibling `xeno-osfs` is absent) in `video/bench_swarm_visual.py`.
+- **`P-SCRL` unit tests** (`video/test_xv_v2.c` #9: scroll up `145,926 → 81 B`, `1801.56×`, scroll down `98 B`, invalid `dy` / `NULL prev` guards), corrupt `type 9` fuzz check (`tests/test_fuzz_corpus.c`), and `XSV1 v2` regression test (`tests/test_swarm_visual.py::test_xsv1_v2_scroll_and_lzt_roundtrip`).
+
+### Fixed
+- **Missing `prev` reference for `P-LZT` (`8`) and `P-SCRL` (`9`)** in `video/bench_swarm_visual.py` and `video/xeno_swarm_visual.py` (`unpack_xsv1`), caught live by headless Chrome `158.0.8127.36` benchmark.
+
+### Benchmarked
+- Re-ran `video/bench_swarm_visual.py` with Playwright + Chrome `158.0.8127.36` (`44× 1280×720`, `116.02 MiB` raw, standalone HTML fetched from `bahira/*`, `errors: []`): `.xv v2` / `XSV1 v2` dropped from `18.02%` (prior `5/6` baseline) to **`8.97%`** (`XSV1 v2` `52.46` enc / `123.54` dec MiB/s); `superspear_pulse_v2` hit **`0.83%`** (`I-LZT:1, P-SCRL:4, skip:7`, beating `Anim WebP lossless` `0.93%`).
+
 ## [2.0.0] - 2026-12-30
 
 ### Added
