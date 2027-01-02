@@ -6,7 +6,7 @@ SIMD      ?= -mavx2 -mbmi2 -mfma
 INC        = -I video
 SAN        = -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
-.PHONY: all lib cli test asan portable fuzz bench wasm verify-py clean
+.PHONY: all lib cli test asan portable nvenc-check fuzz bench wasm verify-py clean
 
 all: lib cli
 
@@ -21,7 +21,12 @@ lib: $(BUILD_DIR)
 cli: lib
 	$(CC) -std=c99 -O3 $(CFLAGS_W) $(INC) video/xeno_video_cli.c $(BUILD_DIR)/libxeno_video.a -o $(BUILD_DIR)/xeno_video_cli -lm
 
-test: cli
+nvenc-check: $(BUILD_DIR)
+	$(CC) -std=c99 -O2 -fPIC $(CFLAGS_W) -DNVX_CUDA_STUB $(INC) -c video/xeno_nvenc.c -o $(BUILD_DIR)/xeno_nvenc_stub.o
+	$(CC) -std=c99 -O1 -g $(CFLAGS_W) $(SAN) -DNVX_CUDA_STUB $(INC) -Wl,--wrap=dlopen -Wl,--wrap=dlsym video/xeno_nvenc.c tests/test_nvenc_unit.c -o $(BUILD_DIR)/test_nvenc_unit -ldl -pthread
+	$(BUILD_DIR)/test_nvenc_unit
+
+test: cli nvenc-check
 	$(CC) -std=c99 -O3 $(CFLAGS_W) video/test_lazarus.c -o $(BUILD_DIR)/test_lazarus
 	$(BUILD_DIR)/test_lazarus
 	$(CC) -std=c99 -O3 $(CFLAGS_W) -DXVL_TEST_WRAP_ALLOC -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc video/test_lazarus_hardening.c -o $(BUILD_DIR)/test_lazarus_hardening
@@ -30,7 +35,7 @@ test: cli
 	$(BUILD_DIR)/test_xv_v2
 	$(BUILD_DIR)/xeno_video_cli selftest
 
-asan: $(BUILD_DIR)
+asan: $(BUILD_DIR) nvenc-check
 	$(CC) -std=c99 -O1 -g $(CFLAGS_W) $(SAN) video/test_lazarus.c -o $(BUILD_DIR)/test_lazarus_san
 	$(BUILD_DIR)/test_lazarus_san
 	$(CC) -std=c99 -O1 -g $(CFLAGS_W) $(SAN) video/test_lazarus_hardening.c -o $(BUILD_DIR)/test_lazarus_hardening_san

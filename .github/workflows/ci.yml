@@ -65,6 +65,8 @@ jobs:
           clang -std=gnu99 -O2 -mno-avx2 -Wall -Wextra -Werror -Wno-unused-function -Wno-array-bounds -I video -c video/xeno_video.c -o /tmp/xv-clang/xv.o
           clang -std=c99 -O2 -Wall -Wextra -Werror -I video video/xeno_video_cli.c /tmp/xv-clang/xv.o -lm -o /tmp/xv-clang/cli
           /tmp/xv-clang/cli selftest
+          clang -std=c99 -O2 -fPIC -Wall -Wextra -Werror -DNVX_CUDA_STUB -I video -c video/xeno_nvenc.c -o /tmp/xv-clang/xeno_nvenc.o
+          clang -std=c99 -O2 -Wall -Wextra -Werror -I video -c tests/test_nvenc_smoke.c -o /tmp/xv-clang/test_nvenc_smoke.o
 
   wasm32:
     runs-on: ubuntu-latest
