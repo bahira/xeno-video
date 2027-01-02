@@ -17,21 +17,19 @@
  *     [...]    .xv frame packet (types 0..9)
  *
  *   Optional Footer Index (allows O(log K) seek to any keyframe):
- *     [0..3]   magic     "IDX1"
- *     [4..7]   n_keys    u32
- *     n_keys * 12 bytes: [frame_idx:u32][file_offset_u64:u64]
- *     [end-8..end-5] index_offset (u32 LE) — wait: u64 LE for large files!
- *     Layout:
- *       [... entries ...]
- *       [u64 index_start_offset]
- *       [u32 idx_crc32c of IDX1..entries+index_start_offset]
- *       [4B magic "XVE2"]
+ *     [0..3]         magic     "IDX1"
+ *     [4..7]         n_keys    u32 LE
+ *     [8..8+12K-1]   K entries of [frame_idx:u32 LE][file_offset:u64 LE]
+ *     [end-16..end-9] idx_off  u64 LE (byte offset of "IDX1")
+ *     [end-8..end-5]  idx_crc  u32 LE (CRC32C of "IDX1"..idx_off inclusive)
+ *     [end-4..end-1]  magic    "XVE2"
  */
 #ifndef XENO_XV2_CONTAINER_H
 #define XENO_XV2_CONTAINER_H
 
 #include "xeno_video_lazarus.h"
 
+#include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -43,8 +41,26 @@
 #define XV2_MAGIC_2 '2'
 #define XV2_MAGIC_3 0x01u
 #define XV2_HEADER_BYTES 28u
+#define XV2_MAX_DIM 16384u
+#define XV2_MAX_INDEX_BYTES (64u * 1024u * 1024u)
 #define XV2_IDX_MAGIC 0x31584449u /* 'IDX1' */
 #define XV2_END_MAGIC 0x32455658u /* 'XVE2' */
+
+#if defined(_WIN32)
+static inline int xv2_fseek64(FILE *fp, int64_t off, int whence) {
+    return _fseeki64(fp, (__int64)off, whence);
+}
+static inline int64_t xv2_ftell64(FILE *fp) {
+    return (int64_t)_ftelli64(fp);
+}
+#else
+static inline int xv2_fseek64(FILE *fp, int64_t off, int whence) {
+    return fseeko(fp, (off_t)off, whence);
+}
+static inline int64_t xv2_ftell64(FILE *fp) {
+    return (int64_t)ftello(fp);
+}
+#endif
 
 typedef struct {
     uint32_t width;
@@ -80,6 +96,14 @@ static inline uint64_t xv2_get64(const uint8_t *p) {
     return (uint64_t)xv2_get32(p) | ((uint64_t)xv2_get32(p + 4u) << 32);
 }
 
+static inline int xv2_checked_raw_bytes(uint32_t w, uint32_t h, size_t *out) {
+    if (w == 0u || h == 0u || w > XV2_MAX_DIM || h > XV2_MAX_DIM) return -1;
+    uint64_t total = (uint64_t)w * (uint64_t)h * 3u;
+    if (total > (uint64_t)SIZE_MAX || total > (uint64_t)INT_MAX) return -1;
+    if (out) *out = (size_t)total;
+    return 0;
+}
+
 static inline void xv2_encode_header(const xv2_header_t *h, uint8_t out[XV2_HEADER_BYTES]) {
     out[0] = XV2_MAGIC_0;
     out[1] = XV2_MAGIC_1;
@@ -105,7 +129,7 @@ static inline int xv2_decode_header(const uint8_t in[XV2_HEADER_BYTES], xv2_head
     h->fps = xv2_get32(in + 12u);
     h->keyint = xv2_get32(in + 16u);
     h->n_frames = xv2_get32(in + 20u);
-    if (h->width == 0u || h->height == 0u) return -3;
+    if (xv2_checked_raw_bytes(h->width, h->height, NULL) != 0) return -3;
     return 0;
 }
 
@@ -116,7 +140,8 @@ static inline void xv2_encode_xvl(const xvl_header_t *hdr, uint8_t out[XVL_HEADE
 }
 
 static inline int xv2_write_index(FILE *fp, uint64_t idx_off, const xv2_seek_entry_t *entries, uint32_t n_keys) {
-    if (!fp) return -1;
+    if (!fp || (n_keys > 0u && !entries)) return -1;
+    if ((uint64_t)n_keys > (uint64_t)(XV2_MAX_INDEX_BYTES - 16u) / 12u) return -1;
     size_t body_len = 8u + (size_t)n_keys * 12u + 8u; /* IDX1 + n_keys + entries + idx_off */
     uint8_t *buf = (uint8_t *)malloc(body_len + 8u);
     if (!buf) return -1;
@@ -141,22 +166,26 @@ static inline int xv2_read_index(FILE *fp, xv2_seek_entry_t **out_entries, uint3
     if (!fp || !out_entries || !out_n) return -1;
     *out_entries = NULL;
     *out_n = 0u;
-    if (fseek(fp, 0, SEEK_END) != 0) return -1;
-    long fsz_l = ftell(fp);
-    if (fsz_l < (long)(XV2_HEADER_BYTES + 24u)) return -1;
+    if (xv2_fseek64(fp, 0, SEEK_END) != 0) return -1;
+    int64_t fsz_l = xv2_ftell64(fp);
+    if (fsz_l < (int64_t)(XV2_HEADER_BYTES + 24u)) return -1;
     uint64_t fsz = (uint64_t)fsz_l;
-    if (fseek(fp, (long)(fsz - 16u), SEEK_SET) != 0) return -1;
+    if (xv2_fseek64(fp, (int64_t)(fsz - 16u), SEEK_SET) != 0) return -1;
     uint8_t tail[16];
     if (fread(tail, 1, 16u, fp) != 16u) return -1;
     if (xv2_get32(tail + 12u) != XV2_END_MAGIC) return -1;
     uint64_t idx_off = xv2_get64(tail);
     uint32_t stored_crc = xv2_get32(tail + 8u);
-    if (idx_off < XV2_HEADER_BYTES || idx_off >= fsz - 16u) return -1;
-    size_t body_len = (size_t)(fsz - 8u - idx_off);
-    if (body_len < 16u || body_len > 64u * 1024u * 1024u) return -1;
+    if (idx_off < XV2_HEADER_BYTES || idx_off >= fsz - 16u || idx_off > (uint64_t)INT64_MAX) return -1;
+    uint64_t body_len_u64 = fsz - 8u - idx_off;
+    if (body_len_u64 < 16u || body_len_u64 > (uint64_t)XV2_MAX_INDEX_BYTES ||
+        body_len_u64 > (uint64_t)SIZE_MAX) {
+        return -1;
+    }
+    size_t body_len = (size_t)body_len_u64;
     uint8_t *buf = (uint8_t *)malloc(body_len);
     if (!buf) return -1;
-    if (fseek(fp, (long)idx_off, SEEK_SET) != 0 || fread(buf, 1, body_len, fp) != body_len) {
+    if (xv2_fseek64(fp, (int64_t)idx_off, SEEK_SET) != 0 || fread(buf, 1, body_len, fp) != body_len) {
         free(buf);
         return -1;
     }
@@ -165,7 +194,7 @@ static inline int xv2_read_index(FILE *fp, xv2_seek_entry_t **out_entries, uint3
         return -1;
     }
     uint32_t n_keys = xv2_get32(buf + 4u);
-    if (8u + (size_t)n_keys * 12u + 8u != body_len) {
+    if (8u + (uint64_t)n_keys * 12u + 8u != body_len_u64) {
         free(buf);
         return -1;
     }

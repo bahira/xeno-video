@@ -143,6 +143,22 @@ int main(void) {
         hb[10] ^= 0x01u;
         assert(xv2_decode_header(hb, &hout) == -2);
 
+        /* Valid-CRC forged oversized/zero dimensions must be rejected cleanly */
+        xv2_header_t bad_dims[] = {
+            {0u, 16u, 30u, 30u, 1u},
+            {16u, 0u, 30u, 30u, 1u},
+            {16385u, 1u, 30u, 30u, 1u},
+            {1u, 16385u, 30u, 30u, 1u},
+            {65535u, 65535u, 30u, 30u, 1u},
+        };
+        for (size_t i = 0; i < sizeof(bad_dims) / sizeof(bad_dims[0]); i++) {
+            xv2_encode_header(&bad_dims[i], hb);
+            assert(xv2_decode_header(hb, &hout) == -3);
+        }
+        xv2_header_t max_ok = {XV2_MAX_DIM, XV2_MAX_DIM, 30u, 30u, 1u};
+        xv2_encode_header(&max_ok, hb);
+        assert(xv2_decode_header(hb, &hout) == 0);
+
         xv2_seek_entry_t keys[4] = {{0u, 28u}, {30u, 5000u}, {60u, 9000u}, {90u, 15000u}}, got;
         assert(xv2_seek_keyframe(keys, 4u, 0u, &got) == 0 && got.frame_idx == 0u);
         assert(xv2_seek_keyframe(keys, 4u, 59u, &got) == 0 && got.frame_idx == 30u);
